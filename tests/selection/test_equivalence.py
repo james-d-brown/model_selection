@@ -80,7 +80,7 @@ def test_equally_supported_sets_and_classes_for_a_copy_and_a_distinct_signal():
     classes = formulation_classes(result, records, sets, list(cands))
     copy = "a" if "a" in result.selected else "b"
     assert classes["exchangeable"] == {copy: ["b" if copy == "a" else "a"]}
-    assert classes["distinct"] == ["c"] and classes["redundant"] == [] and classes["not_tested"] == []
+    assert classes["distinct"] == ["c"] and classes["not_selected"] == [] and classes["not_tested"] == []
     line = summarize_sets(result, records, sets, classes)
     assert line.startswith("Selected {") and "Exchangeable:" in line and "Equally supported sets" in line
     assert "Distinct: c adds information beyond each of" in line
@@ -102,7 +102,7 @@ def _cmp(candidate, reverse_adds, p=0.001):
 
 def test_classes_follow_the_comparisons_sets_and_how_selection_ended():
     """Distinct when the selected formulation adds beyond every candidate;
-    redundant when the last round tested and accepted none; not tested when
+    not selected when the last round tested and accepted none; not tested when
     selection ended before that test (docs/methods.md, Interchangeable
     formulations, Classes)."""
     from model_selection.selection.equivalence import formulation_classes, summarize_sets
@@ -111,13 +111,13 @@ def test_classes_follow_the_comparisons_sets_and_how_selection_ended():
     sets = [{"set": ["a"], "selected": True, "supported": True, "selected_adds_beyond_set": None, "members": {}}]
     stopped = SelectionResult(selected=["a"], trajectory=[_step("a", True), _step("b", False, p=0.4)])
     classes = formulation_classes(stopped, records, sets, ["a", "b", "c"])
-    assert classes["distinct"] == ["a"] and classes["redundant"] == ["b", "c"] and not classes["not_tested"]
+    assert classes["distinct"] == ["a"] and classes["not_selected"] == ["b", "c"] and not classes["not_tested"]
     line = summarize_sets(stopped, records, sets, classes)
-    assert "Distinct: a adds information beyond each of b, c" in line and "Redundant: b, c." in line
+    assert "Distinct: a adds information beyond each of b, c" in line and "Not selected: b, c." in line
     # A selection that ended at the cap on selected formulations never tested the rest.
     capped = SelectionResult(selected=["a"], trajectory=[_step("a", True)])
     classes = formulation_classes(capped, records, sets, ["a", "b", "c"])
-    assert classes["not_tested"] == ["b", "c"] and not classes["redundant"] and classes["not_tested_reason"]
+    assert classes["not_tested"] == ["b", "c"] and not classes["not_selected"] and classes["not_tested_reason"]
     # A round untestable for too few clusters of events.
     untestable = SelectionResult(selected=["a"], trajectory=[_step("a", True)], untestable=True,
                                  ill_posed_reason="5 clusters")

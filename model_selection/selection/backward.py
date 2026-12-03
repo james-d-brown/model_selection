@@ -15,8 +15,11 @@ forward test, whose result is reused.
 
 Which tier. W is tested with the tier that accepted it. When that tier has a
 test of its validity for the conditioning set (the linear tier's adjustment
-test), it is run first for W's backward conditioning set, and a departure
-moves W's test to the next, more general tier, as forward selection would.
+test), it is run for W's backward conditioning set, and a departure moves
+W's test to the next, more general tier, as forward selection would. For
+series of time steps that test protects the acceptance test itself, so
+W's test runs first and the validity test then judges it
+(statistics.adequacy.tier_comparison).
 The tests that concern power are not repeated: W was already found, and the
 question is only whether it is still needed.
 
@@ -50,11 +53,16 @@ from model_selection.selection.tiers import SelectionSample, Tier
 logger = logging.getLogger(__name__)
 
 
-def _validity_departure(ctx, name: str, z, rng: np.random.Generator) -> list[dict]:
+def _validity_departure(ctx, name: str, others: list[str], rng: np.random.Generator, acceptance=None) -> list[dict]:
     """The tier's validity tests (adequacy checks of the "removal" stage, the
-    linear adjustment test) for candidate `name` given z, as forward selection
-    runs them before its acceptance test. Returns their records."""
+    linear adjustment test) for candidate `name` given the formulations
+    `others`, as forward selection runs them with its acceptance test: a
+    least-squares test on the tier's conditioning set for its test
+    (ctx.z_test), a kernel test on the conditioning set itself. acceptance:
+    the acceptance test they protect (tier_comparison.AcceptanceNull), for a
+    test that needs it. Returns their records."""
     done = []
+    z = ctx.z(others)
     if z is None:
         return done
     partialled = ctx.sample.partialled_covariates
@@ -64,12 +72,20 @@ def _validity_departure(ctx, name: str, z, rng: np.random.Generator) -> list[dic
         extra = {"resampling_risk": ctx.tier.adequacy_resampling_risk}
         if partialled is not None:
             extra["interaction_with"] = partialled
-        outcome = check.test(ctx.candidates[name], ctx.obs, z, n_permutations=ctx.tier.adequacy_n_permutations,
+        if check.needs_acceptance:
+            extra.update(acceptance=acceptance, period_starts=ctx.period_starts, nonlinear_conditioning=z)
+        cond = ctx.z_test(others) if check.least_squares else z
+        outcome = check.test(ctx.candidates[name], ctx.obs, cond, n_permutations=ctx.tier.adequacy_n_permutations,
                              rng=rng, time_positions=ctx.time_positions, min_temporal_lag=ctx.lag,
                              grid_step=ctx.grid_step, **extra)
         done.append({"tier": ctx.tier.name, "check": check.name, "adequate": bool(outcome.tier_adequate),
-                     "p_value": outcome.p_value, "decision_reason": outcome.decision_reason})
+                     "p_value": outcome.p_value, "decision_reason": outcome.decision_reason,
+                     **({"details": outcome.details} if getattr(outcome, "details", None) is not None else {})})
     return done
+
+
+def _needs_acceptance(ctx) -> bool:
+    return any(c.stage == "removal" and c.needs_acceptance for c in ctx.tier.adequacy_checks)
 
 
 def backward_pass(
@@ -114,7 +130,18 @@ def backward_pass(
         z = ctx.z(others)
         t_test = time.perf_counter()
         while True:
-            checks = _validity_departure(ctx, w, z, streams[2 * i])
+            acceptance, result = None, None
+            if _needs_acceptance(ctx) and z is not None:
+                # The validity test protects this acceptance test, so the test runs first (on its own stream).
+                from model_selection.statistics.adequacy.tier_comparison import AcceptanceNull
+                result = ctx.adds(w, ctx.candidates[w], ctx.z_test(others), n_permutations, streams[2 * i + 1], alpha,
+                                  keep_null=True)
+                acceptance = AcceptanceNull(null=result["null_draws"], width=result["width_draws"],
+                                            level=ctx.level(alpha), tolerance=alpha,
+                                            effect_size_floor=ctx.tier.effect_size_floor)
+            # Only a formulation the test would keep can be kept falsely: the comparison judges keeps only.
+            checks = [] if (acceptance is not None and not result["adds"]) else \
+                _validity_departure(ctx, w, others, streams[2 * i], acceptance)
             record["validity"].extend(checks)
             if all(c["adequate"] for c in checks):
                 break
@@ -128,7 +155,8 @@ def backward_pass(
             z = ctx.z(others)
         if ctx is not None:
             record["tier"] = ctx.tier.name
-            result = ctx.adds(w, ctx.candidates[w], z, n_permutations, streams[2 * i + 1], alpha)
+            if result is None:      # not already run for this tier's validity test
+                result = ctx.adds(w, ctx.candidates[w], ctx.z_test(others), n_permutations, streams[2 * i + 1], alpha)
             record.update(p_value=result["p_value"], effect=result["effect"], adds=result["adds"],
                           untestable=result["untestable"])
             if result["untestable"]:

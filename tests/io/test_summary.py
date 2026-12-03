@@ -122,9 +122,10 @@ def test_outcome_line_states_each_pathway_and_the_union():
     pooled = _pooled(False)
     pooled.selection.selected = ["m1"]                    # the final set, after the backward pass
     pooled.selection.classes = {"distinct": ["m1"], "exchangeable": {}, "not_shown_distinct": {},
-                                "redundant": ["m2"], "not_tested": [], "not_tested_reason": None}
+                                "not_selected": ["m2"], "ruled_out": [], "not_resolvable": [], "bounds": None,
+                                "not_tested": [], "not_tested_reason": None}
     assert outcome_line(pooled=pooled).startswith("G1: pooled {m1}: m1 distinct")
-    pooled.selection.classes.update(distinct=[], exchangeable={"m1": ["m2"]}, redundant=[])
+    pooled.selection.classes.update(distinct=[], exchangeable={"m1": ["m2"]}, not_selected=[])
     assert "m1 exchangeable with m2" in outcome_line(pooled=pooled)
 
 

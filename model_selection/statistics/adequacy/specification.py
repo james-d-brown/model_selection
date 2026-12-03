@@ -310,6 +310,10 @@ def linear_specification_test(
             "dependence_decays": all(b.decays for b in blocks),
             "n_blocks": (min(b.n_blocks for b in blocks) if all(b.n_blocks is not None for b in blocks) else None),
             "few_blocks": any(b.few_blocks for b in blocks),
+            # the part whose resampled null falls shortest, for the few_blocks message (pipeline.results)
+            "persistence": max(blocks, key=lambda b: b.expected_shortfall or 0.0).persistence,
+            "expected_shortfall": max((b.expected_shortfall for b in blocks if b.expected_shortfall is not None),
+                                      default=None),
             "n_samples": blocks[0].n_samples,
             "too_few_to_assess": any(b.too_few_to_assess for b in blocks),
             "independent_units": blocks[0].independent_units,

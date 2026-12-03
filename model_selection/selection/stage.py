@@ -32,6 +32,23 @@ class SelectionOutcome:
     attempted_tiers: list[dict] = field(default_factory=list)
 
 
+def between_levels_notes(selection, alpha: float) -> list[str]:
+    """Notes naming each round winner that was not selected only because its
+    tier tests below alpha: a p-value between the tier's level and alpha, with
+    its effect at the floor (the linear tier tests at alpha / 2;
+    selection.tiers.LINEAR_LEVEL_SHARE). It would have been selected at alpha.
+    The notes change no decision."""
+    notes = []
+    for st in getattr(selection, "trajectory", []) or []:
+        level = st.level if st.level is not None else alpha
+        if (not st.accepted and level < alpha and level <= st.p_value < alpha
+                and not st.magnitude_unsubstantiated):
+            notes.append(f"'{st.formulation}' ({st.tier} tier, round {st.n_selected_before + 1}) was not selected: its "
+                         f"p-value, {st.p_value:.3g}, lies between the tier's level {level:g} and alpha = {alpha:g}, "
+                         f"with effect {st.effect:.3g}; it would have been selected at alpha.")
+    return notes
+
+
 def run_selection_stage(
         sample: SelectionSample,
         selection: SelectionConfig,
@@ -119,8 +136,10 @@ def _compare_alternatives(result: SelectionResult, sample: SelectionSample, tier
     steps' draws are unchanged. In cascade mode, tiers holds every tier with
     its sample, and each formulation is compared with the tier that accepted
     it."""
-    if selection.equivalence_checks and result.selected:
-        stream = rng.spawn(1)[0]
+    if not selection.equivalence_checks or result.tier_rejected or result.ill_posed or not result.trajectory:
+        return
+    stream = rng.spawn(1)[0]
+    if result.selected:
         with timing.timed("comparisons with the formulations not selected"):
             result.equivalence = information_equivalence(result, sample, tier, selection.resolved_n_permutations,
                                                          selection.alpha, stream, tiers)
@@ -128,8 +147,36 @@ def _compare_alternatives(result: SelectionResult, sample: SelectionSample, tier
             result.equivalent_sets = equally_supported_sets(result, result.equivalence, sample, tier,
                                                             selection.resolved_n_permutations, selection.alpha,
                                                             stream, tiers)
-        result.classes = formulation_classes(result, result.equivalence, result.equivalent_sets,
-                                             list(sample.candidates))
-        result.equivalent_sets_summary = summarize_sets(result, result.equivalence, result.equivalent_sets,
-                                                        result.classes)
-        logger.info(f"[i] {result.equivalent_sets_summary}")
+    bounds = _bounds(result, sample, tier, selection, stream)
+    result.classes = formulation_classes(result, result.equivalence, result.equivalent_sets,
+                                         list(sample.candidates), bounds)
+    result.equivalent_sets_summary = summarize_sets(result, result.equivalence, result.equivalent_sets,
+                                                    result.classes)
+    logger.info(f"[i] {result.equivalent_sets_summary}")
+
+
+def _bounds(result: SelectionResult, sample: SelectionSample, tier: Tier, selection: SelectionConfig,
+            rng: np.random.Generator) -> dict | None:
+    """The confidence bound on the contribution of each formulation not
+    selected and not exchangeable, given the selected set, when selection
+    ends in the linear tier on time steps (selection.resolution); None
+    otherwise. The formulations are those formulation_classes would class as
+    not selected; the bound is simultaneous over them."""
+    from model_selection.selection.equivalence import _Context, _not_tested_reason
+    from model_selection.selection.resolution import bounds_apply, contribution_bounds
+    from model_selection.selection.tiers import tier_resamples
+    from model_selection.statistics.significance.block_length import DEFAULT_RUN_LENGTH
+    if not bounds_apply(tier, sample) or _not_tested_reason(result) is not None:
+        return None
+    partners = {c for s in result.equivalent_sets if s["supported"] and not s["selected"] for c in s["set"]}
+    names = [f for f in sample.candidates if f not in result.selected and f not in partners]
+    if not names:
+        return None
+    ctx = _Context(tier, sample)
+    with timing.timed("confidence bounds of the formulations not selected"):
+        return contribution_bounds({f: ctx.candidates[f] for f in names}, ctx.obs, ctx.z_test(list(result.selected)),
+                                   floor=tier.effect_size_floor, alpha=selection.alpha,
+                                   n_resamples=tier_resamples(tier, selection.resolved_n_permutations,
+                                                              selection.alpha),
+                                   rng=rng, time_positions=ctx.time_positions, dependence_lag=ctx.lag,
+                                   grid_step=ctx.grid_step, run_length=getattr(tier.test, "run_length", DEFAULT_RUN_LENGTH))

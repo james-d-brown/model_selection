@@ -5,10 +5,13 @@ effect-size floor (see docs/methods.md, The three tiers).
 
   linear    : linear-regression residual test; the linear adjustment test
               (can the selected formulations and covariates be removed
-              linearly? a kernel score test of each regression), the
-              candidate linearity test (RESET for single series, a kernel
-              score test for several features) and the candidate
-              effect-modification test (below).
+              linearly? For series of time steps, the comparison of the
+              tier's residual association with the nonlinear tier's against
+              the bias its acceptance test can bear, with that test at
+              alpha / 2; for high-flow events and several features, a kernel
+              score test of each regression), the candidate linearity test
+              (RESET for single series, a kernel score test for several
+              features) and the candidate effect-modification test (below).
   nonlinear : nonlinear-regression residual test; the candidate
               effect-modification test (does the candidate's relationship
               with the observations vary across the states of the
@@ -62,6 +65,14 @@ class AdequacyCheck:
     needs_conditioning: bool = False
     stage: str = "removal"
     labels_columns: bool = False  # test accepts column_labels for its decision reason
+    needs_acceptance: bool = False
+    """The test takes the acceptance test it protects (acceptance=
+    tier_comparison.AcceptanceNull) and the cross-fitting blocks' water years
+    (period_starts): the linear tier's comparison with the nonlinear tier."""
+    least_squares: bool = False
+    """The test's own regressions on the conditioning set are the linear
+    tier's least squares, so it takes the linear tier's conditioning set
+    (linear_conditioning); kernel tests take the conditioning set itself."""
 
 
 @dataclass
@@ -102,6 +113,10 @@ class SelectionSample:
         on a subsample of it (the pooled pathway's nonlinear and CMI tiers),
         so that the information lost by thinning can be measured; None
         otherwise.
+    seasonal_harmonics : (n, 2 (K - 1)) the harmonics 2..K of the calendar
+        day (preprocessing.seasonal.harmonics), which the linear tier's
+        least-squares regressions add to the conditioning set when no
+        formulation is in it (linear_conditioning); None for none.
     period_starts : the time positions at which each water year begins, for
         the cross-fitting blocks of the tests' regressions
         (statistics.regression.kernel_residuals.crossfit_blocks); None for
@@ -123,6 +138,7 @@ class SelectionSample:
     censored: CensoredSeries | None = None
     thinned_from: "SelectionSample | None" = field(default=None, compare=False, repr=False)
     period_starts: np.ndarray | None = field(default=None, compare=False, repr=False)
+    seasonal_harmonics: np.ndarray | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self):
         if self.conditioning is not None and set(self.conditioning) != set(self.candidates):
@@ -164,6 +180,7 @@ class SelectionSample:
             grid_step=grid_step, covariates=None if self.covariates is None else self.covariates[idx],
             partialled_covariates=None if self.partialled_covariates is None else self.partialled_covariates[idx],
             clusters=None if self.clusters is None else self.clusters[idx],
+            seasonal_harmonics=None if self.seasonal_harmonics is None else self.seasonal_harmonics[idx],
             conditioning=rows(self.conditioning),
             censored=censored,
             thinned_from=self.thinned_from if self.thinned_from is not None else self)
@@ -214,6 +231,67 @@ class Tier:
     structural_check: StructuralCheckFunc | None = None
     sample: SelectionSample | None = None
     diagnostic_plots: list[AdequacyPlotFunc] = field(default_factory=list)
+    level_share: float = 1.0
+    """The share of alpha at which the tier's test decides (tier_level). The
+    linear tier with its comparison with the nonlinear tier decides at
+    LINEAR_LEVEL_SHARE of alpha; the rest of alpha is the false-selection
+    rate its validity test tolerates from a bias (statistics.adequacy.
+    tier_comparison)."""
+    seasonal_harmonics: bool = False
+    """The tier's least-squares regressions take the sample's seasonal
+    harmonics when no formulation is in the conditioning set
+    (linear_conditioning): the linear tier on series of time steps."""
+
+
+def linear_conditioning(tier: Tier, sample: SelectionSample, z, names) -> np.ndarray | None:
+    """The conditioning set of the tier's least-squares regressions given
+    the formulations `names`: z (the covariates and those formulations), with
+    the sample's seasonal harmonics added when the tier takes them and no
+    formulation is in it. In the first round the time of year is the whole
+    conditioning set, and the harmonics describe its shape beyond the sine and
+    cosine; from the second round the selected formulations carry the
+    seasonal shape (docs/methods.md, Seasonality)."""
+    H = sample.seasonal_harmonics
+    if not tier.seasonal_harmonics or names or H is None or np.size(H) == 0:
+        return z
+    return H if z is None else np.hstack([as2d(z), as2d(H)])
+
+
+LINEAR_LEVEL_SHARE = 0.5
+"""The linear tier's share of alpha when its validity test is the comparison
+with the nonlinear tier: the acceptance test at alpha / 2, and a tolerated
+bias that brings the false-selection rate to at most alpha. An equal split, a
+convention (docs/methods.md, Linear tier)."""
+
+
+def tier_level(tier: Tier, alpha: float) -> float:
+    """The level at which the tier's test decides: alpha times its share."""
+    return alpha * tier.level_share
+
+
+def acceptance_null(tier: Tier, candidate, obs, conditioning, n_permutations: int, rng: np.random.Generator,
+                    time_positions, dependence_lag, grid_step=None, alpha: float = 0.05, period_starts=None):
+    """The acceptance test of one candidate on its own (no other candidates),
+    at the tier's level and resamples, as its validity test needs it
+    (statistics.adequacy.tier_comparison.AcceptanceNull): for callers that
+    run the validity test outside selection (diagnostics)."""
+    from model_selection.statistics.adequacy.tier_comparison import AcceptanceNull
+    res = tier.test.run({"candidate": candidate}, obs, conditioning, tier_resamples(tier, n_permutations, alpha),
+                        rng, time_positions, dependence_lag, grid_step=grid_step, period_starts=period_starts)
+    return AcceptanceNull(res.null[:, 0], res.width_draws(0), tier_level(tier, alpha), alpha, tier.effect_size_floor,
+                          period_starts)
+
+
+def tier_resamples(tier: Tier, n_permutations: int, alpha: float) -> int:
+    """Resamples of the tier's test: n_permutations at alpha; at a level l
+    below alpha, as many as keep the Monte Carlo standard error of the
+    p-value at the level the same share of the level, n alpha (1 - l) /
+    (l (1 - alpha)) (significance.base.resamples_for_relative_error): 3,900
+    for 1,900 at alpha / 2."""
+    level = tier_level(tier, alpha)
+    if level >= alpha:
+        return int(n_permutations)
+    return int(np.ceil(n_permutations * alpha * (1.0 - level) / (level * (1.0 - alpha)) - 1e-9))
 
 
 def effect_size_floor_for_tier(effect_size_floor: float, tier: str) -> float:
@@ -259,6 +337,32 @@ def _specification_check(a: AdequacyConfig, floor: float, run_length: int, max_n
     return _check
 
 
+def _comparison_check(a: AdequacyConfig, run_length: int, max_n: int) -> AdequacyTestFunc:
+    """The linear tier's validity test for series of time steps: the
+    comparison with the nonlinear tier, at the escalation tests' level
+    (statistics.adequacy.tier_comparison). max_n is the shared kernel sample
+    cap, on which the nonlinear tier's regression runs."""
+    def _check(candidate, obs, conditioning, n_permutations=100, rng=None, time_positions=None,
+               min_temporal_lag=0, grid_step=None, acceptance=None, period_starts=None, interaction_with=None,
+               resampling_risk=None, nonlinear_conditioning=None):
+        from dataclasses import replace
+        from model_selection.statistics.adequacy.tier_comparison import tier_comparison_test
+        if acceptance is None:
+            raise ValueError("the comparison with the nonlinear tier needs the acceptance test it protects")
+        if interaction_with is not None:
+            raise ValueError("the comparison with the nonlinear tier is for series of time steps, which have no "
+                             "covariates removed by kernel regression")
+        if period_starts is not None:
+            acceptance = replace(acceptance, period_starts=period_starts)
+        return tier_comparison_test(
+            candidate, obs, conditioning, acceptance=acceptance, alpha=a.alpha, n_permutations=n_permutations,
+            rng=rng or np.random.default_rng(),
+            time_positions=time_positions if time_positions is not None else np.arange(len(as2d(obs))),
+            min_temporal_lag=min_temporal_lag, grid_step=grid_step, run_length=run_length, max_n=max_n,
+            nonlinear_conditioning=nonlinear_conditioning)
+    return _check
+
+
 def _with_censored_means(check: AdequacyTestFunc) -> AdequacyTestFunc:
     """The check with the censored series' fit-then-censor means added to its
     conditioning set (conditional_independence.linear.augmented_conditioning),
@@ -294,6 +398,8 @@ def build_tier(
     if name == "linear":
         tier = Tier("linear", LinearResidualTest(run_length=run), floor,
                     structural_check=partial_cca_structural_adequacy)
+        # Series of time steps: the first round's least-squares regressions take the seasonal harmonics.
+        tier.seasonal_harmonics = not (multivariate or events)
         if a is not None:
             if multivariate:
                 residual = make_multivariate_linearity_adequacy_test(
@@ -303,13 +409,25 @@ def build_tier(
                 residual = _with_censored_means(make_linearity_adequacy_test(
                     alpha=a.alpha, effect_size_floor=adequacy_floor, run_length=run))
                 kind = "linearity"
+            if multivariate or events:
+                # Event features (several columns, covariates removed by kernel regression): the kernel score
+                # test of each regression, with the intersection-union rule.
+                validity = AdequacyCheck("nonlinear dependence on the selected formulations",
+                                         _specification_check(a, a.resolved_adjustment_floor(selection), run, cap),
+                                         plot("linear_specification"), needs_conditioning=True, stage="removal",
+                                         labels_columns=True)
+            else:
+                # Series of time steps: the comparison with the nonlinear tier, which protects the acceptance
+                # test at the tier's share of alpha (LINEAR_LEVEL_SHARE).
+                validity = AdequacyCheck("nonlinear dependence on the selected formulations",
+                                         _comparison_check(a, run, cap), plot("linear_specification"),
+                                         needs_conditioning=True, stage="removal", needs_acceptance=True,
+                                         least_squares=True)
+                tier.level_share = LINEAR_LEVEL_SHARE
             tier.adequacy_checks = [
-                AdequacyCheck("nonlinear dependence on the selected formulations",
-                              _specification_check(a, a.resolved_adjustment_floor(selection), run, cap),
-                              plot("linear_specification"), needs_conditioning=True, stage="removal",
-                              labels_columns=True),
+                validity,
                 AdequacyCheck("nonlinear candidate-observation relation", residual, plot(kind),
-                              stage="relationship"),
+                              stage="relationship", least_squares=not multivariate),
                 _effect_modification_check(a, adequacy_floor, run, plot("state_independence"), cap),
             ]
         else:

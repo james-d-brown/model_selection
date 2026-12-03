@@ -18,6 +18,13 @@ the median calendar day has data in fewer than MIN_YEARS years, and the
 pathway raises a review flag. On a shorter record the phase acts as a clock,
 and conditioning on it would remove the record's own events.
 
+In the linear tier's first round the time of year is the whole conditioning
+set, so its least-squares regressions also take the harmonics 2..K of the
+calendar day (harmonics): the series estimator of a smooth seasonal function
+(Donald and Newey, 1994), with K chosen once per basin by leave-one-water-
+year-out cross-validation of the observations on the harmonics 1..K
+(choose_harmonics; Li, 1987). K = 1 is the sine and cosine alone.
+
 See docs/methods.md, Seasonality.
 """
 from __future__ import annotations
@@ -55,14 +62,23 @@ def water_year_starts(index: pd.DatetimeIndex) -> np.ndarray:
     wy = water_year(index)
     return np.flatnonzero(np.diff(wy) != 0) + 1
 
+MAX_HARMONIC = N_DAYS // 2
+"""Largest harmonic of the calendar day: 182, all that 365 calendar days
+support."""
+
+
 @dataclass
 class SeasonalConfig:
     """Conditioning on the time of year in the pooled pathway.
 
     enabled : condition every test on the seasonal phase, and estimate the
         dependence lag from the series adjusted for it (phase_residuals).
+    harmonics : the number K of harmonics of the calendar day in the linear
+        tier's first round; None (default) chooses it by cross-validation
+        (choose_harmonics); 1 uses the sine and cosine alone.
     """
     enabled: bool = True
+    harmonics: int | None = None
 
 
 def calendar_day(index: pd.DatetimeIndex) -> np.ndarray:
@@ -71,6 +87,55 @@ def calendar_day(index: pd.DatetimeIndex) -> np.ndarray:
     doy = index.dayofyear.to_numpy() - 1
     leap_after_feb = index.is_leap_year & (doy >= 59)
     return np.where(leap_after_feb, doy - 1, doy).astype(int)
+
+
+def harmonics(days: np.ndarray, k_from: int, k_to: int) -> np.ndarray:
+    """(n, 2 (k_to - k_from + 1)): sin and cos of 2 pi k d / 365 for
+    k = k_from..k_to on calendar days d, in pairs; (n, 0) when k_to < k_from."""
+    days = np.asarray(days, dtype=float)
+    if k_to < k_from:
+        return np.empty((days.size, 0))
+    a = 2.0 * np.pi * days[:, None] * np.arange(k_from, k_to + 1)[None, :] / N_DAYS
+    return np.stack([np.sin(a), np.cos(a)], axis=2).reshape(days.size, -1)
+
+
+def choose_harmonics(y: np.ndarray, days: np.ndarray, water_years: np.ndarray, k_max: int = MAX_HARMONIC) -> int:
+    """K minimizing the leave-one-water-year-out squared prediction error of
+    the least-squares fit of y on [1, harmonics 1..K], over K = 1..k_max
+    (Li, 1987). The design depends only on the calendar day, so every fit is
+    computed from the count and sum of y on each calendar day of each water
+    year, which gives the same errors as the samples themselves (up to a
+    constant that does not depend on K). The fits are nested, so one
+    Cholesky factor per fold gives every K. Water years with no data are
+    skipped; fewer than two water years give K = 1."""
+    from scipy.linalg import cholesky, solve_triangular
+    y = np.asarray(y, dtype=float)
+    days = np.asarray(days, dtype=int)
+    water_years = np.asarray(water_years)
+    years, wy_idx = np.unique(water_years, return_inverse=True)
+    k_max = int(max(1, min(k_max, MAX_HARMONIC)))
+    if years.size < 2:
+        return 1
+    count = np.zeros((years.size, N_DAYS))
+    total = np.zeros((years.size, N_DAYS))
+    np.add.at(count, (wy_idx, days), 1.0)
+    np.add.at(total, (wy_idx, days), y)
+    X = np.column_stack([np.ones(N_DAYS), harmonics(np.arange(N_DAYS), 1, k_max)])
+    n_all, s_all = count.sum(axis=0), total.sum(axis=0)
+    G, g = X.T @ (n_all[:, None] * X), X.T @ s_all
+    ridge = 1e-10 * np.trace(G) / len(G)
+    err = np.zeros(k_max)
+    for w in range(years.size):
+        n_w, s_w = count[w], total[w]
+        L = cholesky(G - X.T @ (n_w[:, None] * X) + ridge * np.eye(len(G)), lower=True)
+        b = g - X.T @ s_w
+        for K in range(1, k_max + 1):
+            p = 1 + 2 * K
+            beta = solve_triangular(L[:p, :p].T, solve_triangular(L[:p, :p], b[:p], lower=True), lower=False)
+            f = X[:, :p] @ beta
+            # The fold's squared error, less its sum of y^2: sum over days of n f^2 - 2 f s.
+            err[K - 1] += float(np.sum(n_w * f ** 2 - 2.0 * f * s_w))
+    return int(np.argmin(err)) + 1
 
 
 def seasonal_phase(index: pd.DatetimeIndex) -> np.ndarray:

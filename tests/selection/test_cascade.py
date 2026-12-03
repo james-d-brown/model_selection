@@ -69,8 +69,10 @@ def test_cascade_raises_if_every_tier_rejects():
 
 
 def test_real_cascade_stays_linear_for_linear_data():
+    # Large enough for the comparison with the nonlinear tier to resolve that the linear tier is adequate;
+    # at a few hundred samples it may be unresolvable, which escalates (statistics.adequacy.tier_comparison).
     rng = np.random.default_rng(2)
-    n = 200
+    n = 1000
     z = rng.normal(size=n)
     sample = SelectionSample({"base": z + 0.3 * rng.normal(size=n), "extra": rng.normal(size=n)},
                              z + 0.3 * rng.normal(size=n), np.arange(n), 0)
@@ -132,8 +134,9 @@ def test_adequacy_checks_apply_the_resolved_floor():
 
 
 def test_both_kernel_escalation_tests_use_the_shared_sample_cap():
-    """The linear adjustment and effect-modification tests are built with
-    SelectionConfig.nonlinear_max_n; the old AdequacyConfig cap only warns."""
+    """The linear adjustment test (both pathways) and the effect-modification
+    test are built with SelectionConfig.nonlinear_max_n; the old
+    AdequacyConfig cap only warns."""
     import warnings
     from model_selection.selection.config import AdequacyConfig, SelectionConfig
     from model_selection.selection.tiers import build_tier
@@ -143,12 +146,23 @@ def test_both_kernel_escalation_tests_use_the_shared_sample_cap():
     real_spec = tiers.linear_specification_test
     tiers.linear_specification_test = lambda *a, **k: seen.setdefault("max_n", k["max_n"])
     try:
-        removal = next(c for c in build_tier("linear", selection, AdequacyConfig()).adequacy_checks
+        removal = next(c for c in build_tier("linear", selection, AdequacyConfig(), events=True).adequacy_checks
                        if c.stage == "removal")
         removal.test(np.zeros(5), np.zeros(5), np.zeros((5, 1)))
     finally:
         tiers.linear_specification_test = real_spec
     assert seen["max_n"] == 1234
+    # Series of time steps: the comparison with the nonlinear tier runs that tier's regression on the same cap.
+    from model_selection.statistics.adequacy import tier_comparison
+    real_cmp = tier_comparison.tier_comparison_test
+    tier_comparison.tier_comparison_test = lambda *a, **k: seen.setdefault("comparison_max_n", k["max_n"])
+    try:
+        removal = next(c for c in build_tier("linear", selection, AdequacyConfig()).adequacy_checks
+                       if c.stage == "removal")
+        removal.test(np.zeros(5), np.zeros(5), np.zeros((5, 1)), acceptance=object())
+    finally:
+        tier_comparison.tier_comparison_test = real_cmp
+    assert seen["comparison_max_n"] == 1234
     from model_selection.statistics.adequacy import state_independence
     built = []
     real = state_independence.StateIndependenceTest.__init__
@@ -258,10 +272,10 @@ def test_the_test_that_led_to_the_next_tier_is_recorded_and_flagged():
 
 
 def test_adjustment_floor_never_exceeds_the_acceptance_floor():
-    """The linear adjustment test guards validity: with either side's nonlinear
-    share below the acceptance floor, a spurious contribution cannot reach it
-    (Cauchy-Schwarz; docs/methods.md, Linear tier), so its floor is the smaller
-    of the escalation floor and the acceptance floor."""
+    """The event pathway's linear adjustment test guards validity: with either
+    side's nonlinear share below the acceptance floor, a spurious contribution
+    cannot reach it (Cauchy-Schwarz; docs/methods.md, Tests on events), so its
+    floor is the smaller of the escalation floor and the acceptance floor."""
     assert AdequacyConfig().resolved_adjustment_floor(SelectionConfig(meaningful_r2=0.5)) == 0.02
     assert AdequacyConfig().resolved_adjustment_floor(SelectionConfig()) == 0.02
     assert AdequacyConfig(effect_size_floor=0.01).resolved_adjustment_floor(SelectionConfig()) == 0.01
@@ -270,7 +284,8 @@ def test_adjustment_floor_never_exceeds_the_acceptance_floor():
     real_spec = tiers.linear_specification_test
     tiers.linear_specification_test = lambda *a, **k: seen.setdefault("floor", a[3])
     try:
-        removal = next(c for c in build_tier("linear", SelectionConfig(meaningful_r2=0.5), AdequacyConfig()).adequacy_checks
+        removal = next(c for c in build_tier("linear", SelectionConfig(meaningful_r2=0.5), AdequacyConfig(),
+                                             events=True).adequacy_checks
                        if c.stage == "removal")
         removal.test(np.zeros(5), np.zeros(5), np.zeros((5, 1)))
     finally:

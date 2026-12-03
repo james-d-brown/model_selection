@@ -97,10 +97,12 @@ class SelectionConfig:
     equivalence_checks : after selection, compare each selected formulation
         with every formulation not selected, given the other selected
         formulations, and report the class of every formulation: distinct,
-        exchangeable, redundant or not tested (docs/methods.md,
-        Interchangeable formulations). Reported only; one test per selected
-        formulation per formulation not selected, plus the tests that verify
-        equally supported sets.
+        exchangeable, not selected (in the linear tier, ruled out or not
+        resolvable, by a confidence bound on the contribution) or not tested
+        (docs/methods.md, Interchangeable formulations). Reported only; one
+        test per selected formulation per formulation not selected, plus the
+        tests that verify equally supported sets and one bound per
+        formulation not selected.
     min_samples_per_dimension : a selection step is flagged for review when
         its samples per dimension (candidate, observations and selected set
         together) fall below this value. A heuristic, by analogy with

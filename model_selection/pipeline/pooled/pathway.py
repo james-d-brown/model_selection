@@ -49,7 +49,10 @@ from model_selection.pipeline.shared import (
     pearson_with_observations, resolve_rng, write_dependence_plot, zero_flow_check,
 )
 from model_selection.preprocessing.censoring import CensoredSeries, Censoring
-from model_selection.preprocessing.seasonal import SeasonalConfig, resolve_seasonal, seasonal_phase, water_year_starts
+from model_selection.preprocessing.seasonal import (
+    SeasonalConfig, calendar_day, choose_harmonics, harmonics, resolve_seasonal, seasonal_phase, water_year,
+    water_year_starts,
+)
 from model_selection.preprocessing.transforms import dependence_series, prepare_series
 from model_selection.selection.tiers import SelectionSample
 from model_selection.selection.config import CASCADE, AdequacyConfig, SelectionConfig
@@ -165,13 +168,26 @@ def run_pooled_analysis(
 
     phase = seasonal_phase(basin.obs.index)[rows] if seasonal.enabled else None
     covariate_label = "the seasonal phase" if phase is not None else None
+    # The linear tier's first round: harmonics 2..K of the calendar day, K by cross-validation by water year of
+    # the (uncensored) observations on the harmonics 1..K (docs/methods.md, Seasonality).
+    n_harmonics, seasonal_harmonics = None, None
+    if phase is not None:
+        days = calendar_day(basin.obs.index[rows])
+        n_harmonics = (int(seasonal.harmonics) if seasonal.harmonics is not None else
+                       choose_harmonics(obs_t[rows], days, water_year(basin.obs.index[rows])))
+        seasonal_harmonics = harmonics(days, 2, n_harmonics) if n_harmonics > 1 else None
+        notes.append(f"The linear tier's first round conditions on {n_harmonics} harmonic"
+                     f"{'s' if n_harmonics > 1 else ''} of the calendar day"
+                     + (" (chosen by cross-validation by water year of the observations)"
+                        if seasonal.harmonics is None else " (caller-specified)") + "; later rounds and the other "
+                     "tiers on the seasonal phase.")
     # The time positions are positions in the record, so the water-year starts are too.
     period_starts = water_year_starts(basin.obs.index)
     censoring_record = None
     if censoring is None:
         sample = SelectionSample({name: v[rows] for name, v in candidates_t.items()}, obs_t[rows], rows,
                                  min_temporal_lag, grid_step=1, covariates=phase, covariate_label=covariate_label,
-                                 period_starts=period_starts)
+                                 period_starts=period_starts, seasonal_harmonics=seasonal_harmonics)
     else:
         # The candidate and the observations are censored; the selected
         # formulations enter the conditioning set uncensored, as prepared above,
@@ -179,6 +195,7 @@ def run_pooled_analysis(
         censored_candidates, censored_obs, censored = _censored_series(basin, rows, censoring)
         sample = SelectionSample(censored_candidates, censored_obs, rows, min_temporal_lag, grid_step=1,
                                  covariates=phase, covariate_label=covariate_label, period_starts=period_starts,
+                                 seasonal_harmonics=seasonal_harmonics,
                                  conditioning={name: v[rows] for name, v in candidates_t.items()},
                                  censored=censored)
         shares = censored.shares_at_threshold(censored_candidates, censored_obs)
@@ -218,6 +235,8 @@ def run_pooled_analysis(
         rng=rng, tier_samples=tier_samples,
         plot_factory=adequacy_plot_factory(output, gage, pathway), label=f"{label}, basin {gage}",
     )
+    from model_selection.selection.stage import between_levels_notes
+    notes.extend(between_levels_notes(outcome.selection, selection.alpha))
     # Report the sample of the tier whose selection is the result.
     used = outcome.committed_tier or selection.measure
     n_after_subsampling = len(tier_samples[used].obs) if used in tier_samples else None
@@ -243,7 +262,8 @@ def run_pooled_analysis(
         attempted_tiers=outcome.attempted_tiers,
         pearson_correlation=pearson,
         pearson_correlation_transformed=pearson_transformed,
-        seasonal_conditioning={"enabled": seasonal.enabled, "record_too_short": too_short is not None},
+        seasonal_conditioning={"enabled": seasonal.enabled, "record_too_short": too_short is not None,
+                               "harmonics_first_round": n_harmonics},
         censoring=censoring_record,
     )
     if output.output_dir is not None:

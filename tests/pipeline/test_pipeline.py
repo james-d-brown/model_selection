@@ -220,8 +220,12 @@ def test_pooled_seasonal_conditioning_is_on_by_default_and_can_be_disabled():
     sel = SelectionConfig(measure="linear", n_permutations=20)
     on = run_pooled_analysis(basin, sel, rng=np.random.default_rng(1))
     off = run_pooled_analysis(basin, sel, rng=np.random.default_rng(1), seasonal=SeasonalConfig(enabled=False))
-    assert pooled_result_to_dict(on)["seasonal_conditioning"] == {"enabled": True, "record_too_short": False}
-    assert pooled_result_to_dict(off)["seasonal_conditioning"] == {"enabled": False, "record_too_short": False}
+    rec_on = pooled_result_to_dict(on)["seasonal_conditioning"]
+    # The number of harmonics in the linear tier's first round is chosen by cross-validation.
+    assert rec_on["enabled"] is True and rec_on["record_too_short"] is False
+    assert isinstance(rec_on["harmonics_first_round"], int) and rec_on["harmonics_first_round"] >= 1
+    assert pooled_result_to_dict(off)["seasonal_conditioning"] == {"enabled": False, "record_too_short": False,
+                                                                   "harmonics_first_round": None}
     assert any("Conditioning on the time of year:" in n for n in on.notes)
     assert any("disabled" in n for n in off.notes)
 
@@ -234,7 +238,8 @@ def test_seasonal_conditioning_is_disabled_on_a_record_shorter_than_three_years(
     basin = make_synthetic_basin(n_hours=3000, seed=2)
     sel = SelectionConfig(measure="linear", n_permutations=20)
     pooled = run_pooled_analysis(basin, sel, rng=np.random.default_rng(1))
-    assert pooled_result_to_dict(pooled)["seasonal_conditioning"] == {"enabled": False, "record_too_short": True}
+    assert pooled_result_to_dict(pooled)["seasonal_conditioning"] == {"enabled": False, "record_too_short": True,
+                                                                      "harmonics_first_round": None}
     for result in (pooled,):
         assert any("fewer than the 3 needed to describe the seasonal cycle" in n for n in result.notes)
         assert "seasonal_record_too_short" in [f["code"] for f in review_flags(result)]

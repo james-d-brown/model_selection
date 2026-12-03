@@ -260,7 +260,8 @@ def test_seasonal_conditioning_is_disabled_on_a_record_shorter_than_three_years(
     sel = SelectionConfig(measure="linear", n_permutations=20)
     pooled = run_pooled_analysis(basin, sel, rng=np.random.default_rng(1))
     high_flow = run_high_flow_analysis(basin, sel, rng=np.random.default_rng(1))
-    assert pooled_result_to_dict(pooled)["seasonal_conditioning"] == {"enabled": False, "record_too_short": True}
+    assert pooled_result_to_dict(pooled)["seasonal_conditioning"] == {"enabled": False, "record_too_short": True,
+                                                                      "harmonics_first_round": None}
     assert high_flow_result_to_dict(high_flow)["seasonal_conditioning"]["enabled"] is False
     for result in (pooled, high_flow):
         assert any("fewer than the 3 needed to describe the seasonal cycle" in n for n in result.notes)

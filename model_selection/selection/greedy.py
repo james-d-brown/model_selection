@@ -11,12 +11,17 @@ with the largest effect size is the round's winner. In order:
      with the formulations already selected.
   2. Linear adjustment test (linear tier, whenever the conditioning set is
      non-empty, so from round 1 when covariates are conditioned on): can the
-     selected formulations and covariates be removed linearly? If not, the
-     trial is discarded (tier_rejected).
+     selected formulations and covariates be removed linearly? For series of
+     time steps it compares the linear tier's residual association with the
+     nonlinear tier's, against the bias the winner's acceptance test can bear
+     (statistics.adequacy.tier_comparison), and runs only when the winner
+     would be accepted, since only an acceptance can be a false selection. If
+     not, the trial is discarded (tier_rejected).
   3. Acceptance test: the winner's effect size is compared with the null
      distribution of the maximum effect size across all remaining
      candidates (Westfall and Young, 1993). Acceptance requires both conditions:
-     p < alpha, and the bias-corrected effect size (observed minus the mean
+     p below the tier's level (alpha times its share, selection.tiers.
+     tier_level), and the bias-corrected effect size (observed minus the mean
      of the winner's own null draws) reaching the effect-size floor.
   4. Candidate linearity and effect-modification tests (linear tier) or
      candidate effect-modification test (nonlinear tier): is the candidate
@@ -39,7 +44,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from model_selection.parallel import parallel_map
-from model_selection.selection.tiers import SelectionSample, Tier
+from model_selection.selection.tiers import SelectionSample, Tier, linear_conditioning, tier_level, tier_resamples
 from model_selection.timing import elapsed_since, timed
 from model_selection.statistics.power import effective_sample_size
 from model_selection.statistics.conditional_independence import LinearResidualTest
@@ -128,6 +133,9 @@ class SelectionStep:
     thinning: dict | None = None
     block_length: int | None = None
     dependence: dict | None = None
+    level: float | None = None
+    """The level the acceptance test decided at: alpha times the tier's share
+    (selection.tiers.tier_level)."""
 
 
 @dataclass
@@ -173,9 +181,9 @@ class SelectionResult:
     equivalent_sets_summary: str = ""
     classes: dict | None = None
     """The class of every formulation after selection: distinct, exchangeable,
-    redundant or not tested (selection.equivalence.formulation_classes;
-    docs/methods.md, Interchangeable formulations). None when the comparisons
-    were not run."""
+    not selected (in the linear tier, ruled out or not resolvable) or not
+    tested (selection.equivalence.formulation_classes; docs/methods.md,
+    Interchangeable formulations). None when the comparisons were not run."""
     escalation_continues: bool = False
     """True when the trial was rejected by a power-only (relationship) test:
     its acceptances remain valid, `selected` keeps them, and the next tier
@@ -196,10 +204,13 @@ STEP_OUTCOMES = {
 
 def step_outcome(step: "SelectionStep", alpha: float) -> str:
     """What a step's test shows, from its decision alone (STEP_OUTCOMES): its
-    acceptance, its p-value and whether its estimated size reached the floor."""
+    acceptance, its p-value against the level its test decided at (the step's
+    level; alpha for a step without one) and whether its estimated size
+    reached the floor."""
     if step.accepted:
         return "selected"
-    return "not_detected" if step.p_value >= alpha else "detected_below_floor"
+    level = step.level if step.level is not None else alpha
+    return "not_detected" if step.p_value >= level else "detected_below_floor"
 
 
 def _stack_selected(candidate_series: dict, selected: list[str],
@@ -286,6 +297,10 @@ def greedy_forward_selection(
     rng = rng or np.random.default_rng()
     candidates, obs = sample.candidates, sample.obs
     n = len(obs)
+    # The tier's test decides at its share of alpha, with resamples for that level (selection.tiers.tier_level);
+    # alpha itself is the false-selection rate its validity test keeps to.
+    test_level = tier_level(tier, alpha)
+    n_resamples = tier_resamples(tier, n_permutations, alpha)
     if sample.time_positions is not None and len(sample.time_positions) != n:
         raise ValueError(
             f"time_positions has length {len(sample.time_positions)} but obs has length {n}; "
@@ -314,6 +329,9 @@ def greedy_forward_selection(
             stopped_reason = f"reached max_selected={max_selected}"
             break
         z = _stack_selected(sample.conditioning_series, selected, sample.covariates)
+        # The conditioning set of the tier's least-squares regressions: with the seasonal harmonics in the linear
+        # tier's first round (selection.tiers.linear_conditioning); z itself otherwise and for kernel tests.
+        z_test = linear_conditioning(tier, sample, z, selected)
         # With the covariates removed from every series (partial_out_covariates), the relationship checks and
         # their plots still condition on them, and the adjustment test's interaction part uses them.
         partialled = sample.partialled_covariates
@@ -322,7 +340,7 @@ def greedy_forward_selection(
         round_no = len(selected) + 1
 
         if tier.structural_check is not None:
-            k_dim = (0 if z is None else z.shape[1]) + int(np.ceil(k_partialled))
+            k_dim = (0 if z_test is None else z_test.shape[1]) + int(np.ceil(k_partialled))
             d_c = max(as2d(candidates[c]).shape[1] for c in remaining)
             outcome = tier.structural_check(n, d_c, as2d(obs).shape[1], k_dim)
             if not outcome.well_posed:
@@ -338,17 +356,17 @@ def greedy_forward_selection(
                 return finish(ill_posed_reason=outcome.reason)
 
         logger.info(f"[*] Round {round_no} ({tier.name} tier): testing {len(remaining)} candidates "
-                    f"with {n_permutations} resamples.")
+                    f"with {n_resamples} resamples.")
         with timed(f"{tier.name} round {round_no}: significance test of {len(remaining)} candidates"):
-            result = tier.test.run({c: candidates[c] for c in remaining}, obs, z, n_permutations, rng,
+            result = tier.test.run({c: candidates[c] for c in remaining}, obs, z_test, n_resamples, rng,
                                    time_positions, lag, grid_step=sample.grid_step, period_starts=sample.period_starts)
         smallest = (result.dependence or {}).get("smallest_p_value")
-        if smallest is not None and smallest >= alpha:
+        if smallest is not None and smallest >= test_level:
             # Too few independent units (clusters of events) for the sign-flip
             # null to reach alpha (statistics.significance.clusters): no
             # candidate could be accepted, whatever the data.
             reason = (f"{(result.dependence or {}).get('n_blocks', 0):.0f} independent clusters of events: the "
-                      f"smallest attainable p-value, {smallest:.3g}, is not below alpha = {alpha:g}")
+                      f"smallest attainable p-value, {smallest:.3g}, is not below the level {test_level:g}")
             stopped_reason = (f"round {round_no} untestable: {reason}; selection ends with the formulations "
                               "already selected")
             logger.info(f"[!] {stopped_reason}.")
@@ -369,7 +387,7 @@ def greedy_forward_selection(
         # (docs/methods.md, Acceptance test).
         null_max = result.null.max(axis=1)
         significant = [nm for k, nm in enumerate(result.names)
-                       if permutation_p_value(float(result.observed[k]), null_max) < alpha]
+                       if permutation_p_value(float(result.observed[k]), null_max) < test_level]
         # Effect sizes are needed only for the candidates that can win: the
         # significant ones when there are any. Round 1 computes every
         # candidate's, for the report of each formulation on its own.
@@ -377,13 +395,13 @@ def greedy_forward_selection(
 
         def effect_of(nm):
             k = result.index(nm)
-            return tier.test.magnitude(candidates[nm], obs, z, time_positions, lag, float(result.observed[k]),
+            return tier.test.magnitude(candidates[nm], obs, z_test, time_positions, lag, float(result.observed[k]),
                                        result.width_draws(k), grid_step=sample.grid_step,
                                        period_starts=sample.period_starts)
         with timed(f"{tier.name} round {round_no}: effect sizes of {len(ranked)} candidates"):
             if hasattr(tier.test, "magnitudes"):
                 # The test pools the eigendecompositions of all these effect sizes (nonlinear tier).
-                effects = tier.test.magnitudes({nm: candidates[nm] for nm in ranked}, obs, z, time_positions, lag,
+                effects = tier.test.magnitudes({nm: candidates[nm] for nm in ranked}, obs, z_test, time_positions, lag,
                                                period_starts=sample.period_starts)
             else:
                 effects = dict(zip(ranked, parallel_map(effect_of, ranked)))
@@ -392,6 +410,12 @@ def greedy_forward_selection(
         winner = max(significant or result.names, key=lambda nm: (effects[nm][0], nm))
         w = result.index(winner)
         winner_values = candidates[winner]
+        # The acceptance test of the winner, as the linear tier's validity test needs it: the null of the maximum
+        # its p-value is computed against, the winner's own undivided draws, the tier's level and the
+        # false-selection tolerance alpha (statistics.adequacy.tier_comparison).
+        from model_selection.statistics.adequacy.tier_comparison import AcceptanceNull
+        acceptance = AcceptanceNull(null=null_max, width=result.width_draws(w), level=test_level, tolerance=alpha,
+                                    effect_size_floor=tier.effect_size_floor)
         logger.info(f"[+] Round {round_no} winner: {winner} (effect size {effects[winner][0]:.4g}, "
                     f"statistic {result.observed[w]:.4g}).")
 
@@ -418,16 +442,20 @@ def greedy_forward_selection(
             if path is not None:
                 plots.append(path)
 
-        def check_jobs(stage: str, names: list[str], level: float | None = None) -> list[tuple]:
+        def check_jobs(stage: str, names: list[str], level: float | None = None,
+                       skip_acceptance: bool = False) -> list[tuple]:
             """(name, check, stream, level) for each of the stage's checks of
             each name. Each test draws from its own stream, split from the
             round's generator in this fixed order, so the tests are independent
             of each other, can run in parallel, and leave the round's own draws
             unchanged. level: the level the tests are made at, when below alpha
-            (the escalation family); None for alpha."""
+            (the escalation family); None for alpha. skip_acceptance: leave out
+            the tests that protect an acceptance (needs_acceptance), when the
+            winner is not accepted."""
             cond = z_rel if stage == "relationship" else z
             checks = [c for c in tier.adequacy_checks
-                      if c.stage == stage and not (c.needs_conditioning and cond is None)]
+                      if c.stage == stage and not (c.needs_conditioning and cond is None)
+                      and not (skip_acceptance and c.needs_acceptance)]
             jobs = [(nm, c) for nm in names for c in checks]
             return [(nm, c, stream, level) for (nm, c), stream in zip(jobs, rng.spawn(len(jobs)))]
 
@@ -435,12 +463,17 @@ def greedy_forward_selection(
             name, check, stream, level = job
             values = candidates[name]
             cond = z_rel if check.stage == "relationship" else z
+            if check.least_squares:
+                cond = linear_conditioning(tier, sample, cond, selected)
             extra = {}
             if check.stage == "removal":
                 # The linear adjustment test divides alpha among its parts when it has several.
                 extra["resampling_risk"] = tier.adequacy_resampling_risk
                 if partialled is not None:
                     extra["interaction_with"] = partialled
+                if check.needs_acceptance:
+                    # The comparison with the nonlinear tier protects this round's acceptance test of the winner.
+                    extra.update(acceptance=acceptance, period_starts=sample.period_starts, nonlinear_conditioning=z)
             if level is not None:
                 extra.update(level=level, resampling_risk=tier.adequacy_resampling_risk)
             if check.labels_columns:
@@ -450,20 +483,27 @@ def greedy_forward_selection(
                                      rng=stream, time_positions=time_positions, min_temporal_lag=lag,
                                      grid_step=sample.grid_step, **extra)
 
-        def run_checks(stage: str, name: str = winner) -> list[tuple]:
-            return parallel_map(run_one, check_jobs(stage, [name]))
+        def run_checks(stage: str, name: str = winner, skip_acceptance: bool = False) -> list[tuple]:
+            return parallel_map(run_one, check_jobs(stage, [name], skip_acceptance=skip_acceptance))
 
         def record(done: list[tuple], role: str) -> list[dict]:
             return [{"check": c.name, "adequate": o.tier_adequate, "role": role, "p_value": o.p_value,
                      "bias_corrected_semipartial_r2": o.bias_corrected_semipartial_effect_size,
                      "block_length": o.block_length, "dependence": o.dependence,
                      "n_resamples": o.n_draws, "settled": o.settled,
-                     "decision_reason": o.decision_reason} for c, o in done]
+                     "decision_reason": o.decision_reason,
+                     **({"details": o.details} if getattr(o, "details", None) is not None else {})} for c, o in done]
 
-        # Removal checks come first: a candidate cannot be judged if the selected
-        # formulations have not been removed adequately.
+        null_column = result.null[:, w]
+        effect, effect_null_mean = effects[winner]
+        accepted, p_value, bias_corrected = gate(
+            float(result.observed[w]), null_column, null_max, test_level, tier.effect_size_floor, effect=effect)
+        # Removal checks: can the selected formulations be removed by the tier? The
+        # comparison with the nonlinear tier protects the acceptance against a false
+        # selection, which only an acceptance can make, so it runs only when the winner
+        # would be accepted; the kernel score test of events runs in every round.
         with timed(f"{tier.name} round {round_no}: validity test (linear adjustment)"):
-            removal = run_checks("removal")
+            removal = run_checks("removal", skip_acceptance=not accepted)
         for check, outcome in removal:
             draw(check, winner, _sentence(outcome.decision_reason) + (
                 f" The {tier.name} tier's results may then be invalid, so selection moves to the next tier, which "
@@ -478,15 +518,12 @@ def greedy_forward_selection(
                               escalation_test={"round": round_no, "candidate": winner, "check": check.name,
                                                "p_value": outcome.p_value, "dependence": outcome.dependence})
 
-        null_column = result.null[:, w]
-        effect, effect_null_mean = effects[winner]
-        accepted, p_value, bias_corrected = gate(
-            float(result.observed[w]), null_column, null_max, alpha, tier.effect_size_floor, effect=effect)
         magnitude_unsubstantiated = bool(bias_corrected < tier.effect_size_floor)
-        n_dims = as2d(winner_values).shape[1] + as2d(obs).shape[1] + (0 if z is None else z.shape[1]) + k_partialled
+        n_dims = (as2d(winner_values).shape[1] + as2d(obs).shape[1] + (0 if z_test is None else z_test.shape[1])
+                  + k_partialled)
         samples_per_dimension = n / n_dims
         k_y, k_x = as2d(obs).shape[1], as2d(winner_values).shape[1]
-        k_c = (0 if z is None else z.shape[1]) + k_partialled
+        k_c = (0 if z_test is None else z_test.shape[1]) + k_partialled
         t_neff = time.perf_counter()
         if isinstance(tier.test, LinearResidualTest):
             linear_result = result
@@ -501,7 +538,7 @@ def greedy_forward_selection(
         # the winner's own effect does not widen it
         # (LinearResidualTest.unrestricted_width_draws), at the linear test's bandwidth.
         width = LinearResidualTest(run_length=getattr(tier.test, "run_length", DEFAULT_RUN_LENGTH)
-                                   ).unrestricted_width_draws(winner_values, obs, z, n_permutations, rng.spawn(1)[0],
+                                   ).unrestricted_width_draws(winner_values, obs, z_test, n_permutations, rng.spawn(1)[0],
                                                               time_positions, lag, grid_step=sample.grid_step,
                                                               test=linear_result)
         n_eff = effective_sample_size(n, width, k_y, k_x, k_c)
@@ -525,6 +562,7 @@ def greedy_forward_selection(
             low_samples_per_dimension=bool(samples_per_dimension < min_samples_per_dimension),
             effective_sample_size=n_eff,
             thinning=thinning,
+            level=test_level,
         ))
         if sample.clusters is not None:
             # Do the terms of the statistic stay correlated across clusters treated as independent? The terms are
@@ -633,10 +671,10 @@ def greedy_forward_selection(
                     failed.append(f"magnitude unsubstantiated (bias-corrected effect {bias_corrected:.4g} < "
                                   f"effect_size_floor {tier.effect_size_floor:.4g}; raw {result.observed[w]:.4g}, "
                                   f"null mean {effect_null_mean:.4g})")
-            if p_value >= alpha:
-                failed.append(f"not statistically significant (p={p_value:.4g} >= alpha={alpha:.4g})")
+            if p_value >= test_level:
+                failed.append(f"not statistically significant (p={p_value:.4g} >= the level {test_level:.4g})")
             stopped_reason = f"'{winner}' not accepted: " + "; ".join(failed)
-            if p_value < alpha:
+            if p_value < test_level:
                 # Significant, but the point estimate of its size is below the floor.
                 stopped_reason += (f". The contribution is statistically significant (p={p_value:.4g}), but its "
                                    "estimated size is below the effect-size floor")

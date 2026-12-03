@@ -43,14 +43,17 @@ formulations are functions of one another, its membership is not implied.
 A set with several replacements is verified by every test.
 
 Classes (formulation_classes). Distinct: a selected formulation that adds
-information beyond every formulation compared with it, an
-intersection-union finding at level alpha (Berger, 1982). Exchangeable: a
-selected formulation with the candidates that replace it in a supported set.
-Redundant: not selected and not exchangeable, when the stopping round tested
-every formulation not selected and accepted none. Not tested: not selected,
-when selection ended before such a test was completed. A selected
-formulation that is neither distinct nor exchangeable is not shown to be
-distinct. Distinct rests on rejections; exchangeable and redundant rest on
+information beyond every other formulation, an intersection-union finding at
+level alpha (Berger, 1982). Exchangeable: a selected formulation with the
+candidates that replace it in a supported set. Not selected: neither
+selected nor exchangeable, when the stopping round tested every formulation
+not selected and accepted none; when selection ends in the linear tier, a
+simultaneous confidence bound on each contribution divides it into ruled out
+(bound below the acceptance floor) and not resolvable
+(selection.resolution). Not tested: not selected, when selection ended
+before such a test was completed. A selected formulation that is neither
+distinct nor exchangeable is not shown to be distinct. Distinct and ruled
+out rest on rejections; exchangeable and not resolvable rest on
 non-rejections, whose chance of missing a real difference is not
 controlled.
 
@@ -77,7 +80,7 @@ import numpy as np
 from model_selection import timing
 from model_selection.parallel import parallel_map
 from model_selection.selection.greedy import SelectionResult, _stack_selected
-from model_selection.selection.tiers import SelectionSample, Tier
+from model_selection.selection.tiers import SelectionSample, Tier, linear_conditioning, tier_level, tier_resamples
 from model_selection.statistics.significance.base import permutation_p_value, stopping_exceedances
 from model_selection.utils import as2d
 
@@ -91,10 +94,14 @@ def _relation(reverse: dict) -> str:
 
 
 def _adds(tier: Tier, name: str, values, obs, z, n_permutations, rng, time_positions, lag, grid_step,
-          alpha, period_starts=None) -> dict:
+          alpha, period_starts=None, keep_null: bool = False) -> dict:
     """Whether one candidate passes the tier's gates given z (its own null,
-    no adjustment across candidates)."""
+    no adjustment across candidates), at level alpha. keep_null: also return
+    the draws behind the p-value ("null_draws") and the undivided draws
+    ("width_draws"), for the linear tier's validity test (selection.backward);
+    None where the tier's test draws sequentially."""
     untestable = False
+    null_draws = None
     if hasattr(tier.test, "sequential_p_value"):
         observed, null, p_value = tier.test.sequential_p_value(
             values, obs, z, n_permutations, rng, time_positions, lag,
@@ -104,6 +111,7 @@ def _adds(tier: Tier, name: str, values, obs, z, n_permutations, rng, time_posit
                                grid_step=grid_step, period_starts=period_starts)
         observed, null = float(result.observed[0]), result.null[:, 0]
         p_value = permutation_p_value(observed, null)
+        null_draws = null
         null = result.width_draws(0)  # for the effect size's chance level
         dep = result.dependence or {}
         if dep.get("independent_units"):
@@ -115,9 +123,12 @@ def _adds(tier: Tier, name: str, values, obs, z, n_permutations, rng, time_posit
     if p_value < alpha:  # the effect matters only for a significant candidate
         effect, _ = tier.test.magnitude(values, obs, z, time_positions, lag, observed, null, grid_step=grid_step,
                                         period_starts=period_starts)
-    return {"p_value": float(p_value), "effect": float(effect),
-            "adds": bool(p_value < alpha and effect >= tier.effect_size_floor and not untestable),
-            "untestable": bool(untestable)}
+    out = {"p_value": float(p_value), "effect": float(effect),
+           "adds": bool(p_value < alpha and effect >= tier.effect_size_floor and not untestable),
+           "untestable": bool(untestable)}
+    if keep_null:
+        out.update(null_draws=null_draws, width_draws=None if null_draws is None else null)
+    return out
 
 
 TierContexts = dict[str, tuple[Tier, SelectionSample]]
@@ -142,9 +153,21 @@ class _Context:
     def z(self, names: list[str]):
         return _stack_selected(self.sample.conditioning_series, names, self.sample.covariates)
 
-    def adds(self, name, values, z, n_permutations, rng, alpha) -> dict:
-        return _adds(self.tier, name, values, self.obs, z, n_permutations, rng, self.time_positions, self.lag,
-                     self.grid_step, alpha, self.period_starts)
+    def z_test(self, names: list[str]):
+        """The conditioning set of the tier's test given `names`: z, with the
+        seasonal harmonics in the linear tier when names is empty
+        (tiers.linear_conditioning)."""
+        return linear_conditioning(self.tier, self.sample, self.z(names), names)
+
+    def level(self, alpha: float) -> float:
+        """The level of the tier's test: alpha times its share (tiers.tier_level)."""
+        return tier_level(self.tier, alpha)
+
+    def adds(self, name, values, z, n_permutations, rng, alpha, keep_null: bool = False) -> dict:
+        """_adds with the tier's test at its level (alpha times its share) and its resamples."""
+        return _adds(self.tier, name, values, self.obs, z, tier_resamples(self.tier, n_permutations, alpha), rng,
+                     self.time_positions, self.lag, self.grid_step, self.level(alpha), self.period_starts,
+                     keep_null=keep_null)
 
 
 def _contexts(sample: SelectionSample, tier: Tier, tiers: TierContexts | None):
@@ -214,6 +237,7 @@ def information_equivalence(
     for w, ctx, rest, others in members:
         comparisons, i = results[i:i + len(others)], i + len(others)
         records.append({"selected": w, "given": rest, "tier": ctx.tier.name, "alpha": alpha,
+                        "level": ctx.level(alpha),
                         "effect_size_floor": ctx.tier.effect_size_floor, "comparisons": comparisons})
         summary = "; ".join(f"{cmp['candidate']}: {cmp['relation'].replace('_', ' ')}" for cmp in comparisons)
         logger.info(f"[i] {w} compared with the formulations not selected: {summary}.")
@@ -287,7 +311,7 @@ def equally_supported_sets(
                 if m == c:
                     continue
                 ctx = context_of(tier_of.get(selected[slot]))
-                member_tests[m] = ctx.adds(m, ctx.candidates[m], ctx.z([o for o in members if o != m]),
+                member_tests[m] = ctx.adds(m, ctx.candidates[m], ctx.z_test([o for o in members if o != m]),
                                            n_permutations, stream, alpha)
         else:
             if missing:
@@ -297,7 +321,7 @@ def equally_supported_sets(
                                   n_permutations, stream, alpha)
             for slot, m in enumerate(members):
                 ctx = context_of(tier_of.get(selected[slot]))
-                member_tests[m] = ctx.adds(m, ctx.candidates[m], ctx.z([o for o in members if o != m]),
+                member_tests[m] = ctx.adds(m, ctx.candidates[m], ctx.z_test([o for o in members if o != m]),
                                            n_permutations, stream, alpha)
         supported = (beyond is None or not beyond["adds"]) and all(t["adds"] for t in member_tests.values())
         return {"set": members, "selected": not missing, "supported": bool(supported),
@@ -321,7 +345,7 @@ def _not_tested_reason(selection: SelectionResult) -> str | None:
 
 
 def formulation_classes(selection: SelectionResult, comparisons: list[dict], sets: list[dict],
-                        formulations: list[str]) -> dict:
+                        formulations: list[str], bounds: dict | None = None) -> dict:
     """The class of every formulation (docs/methods.md, Interchangeable
     formulations, Classes):
 
@@ -332,9 +356,12 @@ def formulation_classes(selection: SelectionResult, comparisons: list[dict], set
     not_shown_distinct: {selected formulation: candidates it adds no
         information beyond}, for a selected formulation neither distinct nor
         exchangeable;
-    redundant: formulations neither selected nor exchangeable, when the
+    not_selected: formulations neither selected nor exchangeable, when the
         stopping round tested every formulation not selected and accepted
         none;
+    ruled_out, not_resolvable: not_selected divided by `bounds`
+        (resolution.contribution_bounds; the linear tier only), both empty
+        without them; bounds: the bounds' record, or None;
     not_tested: those formulations otherwise, with not_tested_reason.
 
     Selected means the final set, after the backward pass; a formulation the
@@ -363,9 +390,14 @@ def formulation_classes(selection: SelectionResult, comparisons: list[dict], set
     partners = {c for cs in exchangeable.values() for c in cs}
     others = [f for f in formulations if f not in selected and f not in partners]
     reason = _not_tested_reason(selection)
+    not_selected = [] if reason else others
+    by_name = (bounds or {}).get("bounds", {}) if not reason else {}
+    ruled_out = [f for f in not_selected if f in by_name and by_name[f]["ruled_out"]]
+    not_resolvable = [f for f in not_selected if f in by_name and not by_name[f]["ruled_out"]]
     return {"distinct": distinct, "exchangeable": exchangeable, "not_shown_distinct": not_shown,
-            "redundant": [] if reason else others, "not_tested": others if reason else [],
-            "not_tested_reason": reason if others else None}
+            "not_selected": not_selected, "ruled_out": ruled_out, "not_resolvable": not_resolvable,
+            "bounds": bounds if by_name else None,
+            "not_tested": others if reason else [], "not_tested_reason": reason if others else None}
 
 
 def summarize_sets(selection: SelectionResult, comparisons: list[dict], sets: list[dict],
@@ -376,10 +408,10 @@ def summarize_sets(selection: SelectionResult, comparisons: list[dict], sets: li
     with each exchangeable formulation's candidates; and the other sets the
     data support equally."""
     selected = list(selection.selected)
-    if not selected:
+    if not selected and classes is None:
         return ""
     fmt = lambda members: "{" + ", ".join(members) + "}"
-    parts = [f"Selected {fmt(selected)}."]
+    parts = [f"Selected {fmt(selected)}." if selected else "Nothing selected."]
     removed = [r for r in selection.backward if r["removed"]]
     if removed:
         parts.append("Removed by the backward pass: " + "; ".join(
@@ -403,8 +435,14 @@ def summarize_sets(selection: SelectionResult, comparisons: list[dict], sets: li
     if alternatives:
         parts.append("Equally supported sets: " + ", ".join(fmt(s["set"]) for s in alternatives) + ".")
     if classes is not None:
-        if classes["redundant"]:
-            parts.append("Redundant: " + ", ".join(classes["redundant"]) + ".")
+        divided = set(classes["ruled_out"]) | set(classes["not_resolvable"])
+        if classes["ruled_out"]:
+            parts.append("Ruled out: " + ", ".join(classes["ruled_out"]) + ".")
+        if classes["not_resolvable"]:
+            parts.append("Not resolvable: " + ", ".join(classes["not_resolvable"]) + ".")
+        rest = [f for f in classes["not_selected"] if f not in divided]
+        if rest:
+            parts.append("Not selected: " + ", ".join(rest) + ".")
         if classes["not_tested"]:
             parts.append("Not tested: " + ", ".join(classes["not_tested"])
                          + f" ({classes['not_tested_reason']}).")

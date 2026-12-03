@@ -35,7 +35,7 @@ def test_a_composite_selected_first_is_removed_given_its_parts():
     assert sorted(sel.selected) == ["1", "2"]
     first = sel.backward[0]
     assert first["formulation"] == "5" and first["removed"] and sorted(first["given"]) == ["1", "2"]
-    assert "5" in sel.classes["redundant"]
+    assert "5" in sel.classes["not_selected"]
     assert "Removed by the backward pass: 5 adds no information given" in sel.equivalent_sets_summary
     # The comparisons condition on the final set and include the removed formulation.
     for rec in sel.equivalence:
@@ -57,7 +57,7 @@ def test_near_copies_the_backward_pass_separates_are_exchangeable():
     assert sel.forward_selected[0] == "d" and "d" not in sel.selected
     copy = "a" if "a" in sel.selected else "b"
     other = "b" if copy == "a" else "a"
-    assert sel.classes["exchangeable"] == {copy: [other]} and sel.classes["redundant"] == ["d"]
+    assert sel.classes["exchangeable"] == {copy: [other]} and sel.classes["not_selected"] == ["d"]
     chosen = next(s for s in sel.equivalent_sets if s["selected"])
     assert chosen["supported"] and all(t.get("implied") for t in chosen["members"].values())
     swapped = next(s for s in sel.equivalent_sets if not s["selected"])

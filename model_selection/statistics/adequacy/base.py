@@ -85,11 +85,14 @@ class AdequacyTestOutcome:
     n_draws: int | None = None
     level: float | None = None
     settled: bool | None = None
+    details: dict | None = None
     """n_draws: null draws used. level: the level the test decided at when
     it was below alpha (tier_adequate is then the decision at that level),
     else None. settled: for such a test, whether the sequential test settled
     the decision before the most resamples (False: decided by the p-value
-    from all of them); None otherwise."""
+    from all of them); None otherwise. details: test-specific quantities
+    for the record (the linear tier's comparison with the nonlinear tier:
+    its estimate, interval bound and margin); None otherwise."""
 
 
 AdequacyTestFunc = Callable[

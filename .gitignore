@@ -20,3 +20,6 @@ scripts/diagnostics/*
 
 # The test of the local event-merging diagnostic, kept locally with it
 tests/experimental/test_event_merging.py
+
+# built model executable (scripts/validation/sacsma/build_model.py)
+scripts/validation/sacsma/bin/

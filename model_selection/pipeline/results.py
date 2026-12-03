@@ -396,7 +396,7 @@ def selection_to_records(sel: SelectionResult | None, n_features: int = 1) -> di
                 "tier": st.tier,
                 "association": st.association,
                 "effect": st.effect,
-                "p_value": st.p_value, "accepted": st.accepted,
+                "p_value": st.p_value, "level": st.level, "accepted": st.accepted,
                 "magnitude_unsubstantiated": st.magnitude_unsubstantiated,
                 "n_selected_before": st.n_selected_before,
                 "n_candidates_tested": st.n_candidates_tested,
