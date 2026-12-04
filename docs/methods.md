@@ -1349,9 +1349,29 @@ This section describes the true flow of the first model structure. Other structu
 3. **Transmission loss.** A constant channel loss is subtracted from the simulated flow, which is zero below it, as in the NWS channel-loss operation for losing streams. The loss is set so that the frequency of zero flow equals that of the USGS record over the days with an observation. It is zero in perennial basins.
 4. **Components.** SAC-SMA's runoff components are each routed through the basin's unit hydrograph. They are the fast component (surface, direct and impervious-area runoff), interflow and baseflow, and they add up to the simulated flow. The loss is taken from baseflow first, so that the components still add up to the true flow. The known answers do not depend on the components' names. The components are described by their speed and persistence, and each basin's shares are reported.
 
-**Checks of the model.** The build is checked against the CAMELS NLDAS simulations of each basin, started from the CAMELS soil states. Agreement in Nash–Sutcliffe efficiency and mean flow is reported per basin. The CAMELS version of Snow-17 retains more cold content in the snowpack (the heat deficit that must be met before melt begins) than the version used here, so agreement is lower in snowmelt basins. The true flow is the suite's own run, so this difference affects realism but not any answer.
+**Checks of the model.** The simulations are checked against the CAMELS NLDAS simulation of each basin for the period October 1995 to December 2014, initialized from the corresponding model states. The inputs (precipitation, rain plus melt and potential evapotranspiration) are identical, and the total flow matches the summed contributions from the various components in every basin. In basins without snow, the simulations exactly reproduce CAMELS in most cases. However, the CAMELS version of Snow-17 has a larger heat deficit prior to snowmelt than the version used here, so agreement is lower in snow basins. The simulations close the water balance in all cases. However, in 02350900 and 02111500, the water balance does not close for the CAMELS simulations: precipitation exceeds evapotranspiration plus flow by about 0.1 mm per day over the record, which is an error in the CAMELS dataset. These differences do not affect any known answer.
 
-**Fit to the observed flow.** The fit of each basin's true flow to its observed flow is reported as a description of realism, with plots. The Nash–Sutcliffe efficiency of the CAMELS best NLDAS runs is 0.41–0.93 over the calibration period and 0.29–0.81 over the validation period. It is lowest in 08164600 and 06803530.
+**Fit to the observed flow.** The fit of each basin's true flow to its USGS observations, over all observed days, measures its realism. The Nash–Sutcliffe efficiency is 0.43–0.88. The true flow is drier than observed in most basins, with mean ratios as low as 0.52, including basins where the simulations reproduce CAMELS exactly, so the difference comes from the CAMELS calibrations. Calibration to the Nash–Sutcliffe efficiency tends to underestimate flow volume and variability (Gupta et al., 2009). The following table shows these statistics per basin.
+
+| Basin | Against the CAMELS simulation: NSE | Mean ratio | Against the USGS observations: NSE | Mean ratio |
+|---|---|---|---|---|
+| 01139000 | 0.85 | 1.01 | 0.63 | 0.93 |
+| 02011400 | 0.98 | 1.00 | 0.67 | 0.92 |
+| 02350900 | 0.90 | 1.32 | 0.51 | 1.55 |
+| 03140000 | 0.97 | 1.00 | 0.56 | 0.75 |
+| 05592575 | 0.97 | 1.00 | 0.68 | 0.78 |
+| 06803530 | 1.00 | 1.00 | 0.43 | 0.99 |
+| 08164600 | 1.00 | 1.00 | 0.50 | 0.94 |
+| 10343500 | 0.83 | 1.04 | 0.62 | 0.94 |
+| 14166500 | 1.00 | 1.00 | 0.83 | 0.89 |
+| 09081600 | 0.99 | 0.98 | 0.88 | 1.00 |
+| 12447390 | 0.98 | 0.97 | 0.73 | 0.79 |
+| 11124500 | 1.00 | 1.00 | 0.72 | 0.94 |
+| 05595730 | 0.99 | 1.00 | 0.68 | 0.67 |
+| 07060710 | 1.00 | 1.00 | 0.67 | 0.81 |
+| 08200000 | 1.00 | 1.00 | 0.62 | 0.52 |
+| 02111500 | 0.98 | 1.09 | 0.78 | 1.09 |
+| 01580000 | 0.96 | 1.00 | 0.64 | 1.02 |
 
 #### Observations
 
