@@ -1249,6 +1249,256 @@ This appendix describes how some quantities are computed exactly or efficiently.
 
 ## Appendix G: Known-answer tests
 
+### Principles of the tests
+
+The suite follows the standard structure of simulation studies of statistical methods (Morris, White and Crowther, 2019). Each test is a case, which states the claim it tests, the mechanism that generates the data, the quantity the method estimates (the known answer) and the measure of performance.
+
+1. **Claims first.** Each case tests one claim that the selection methodology asserts. It varies the conditions that could break that claim, one at a time, from a base condition, instead of crossing every factor with every other.
+2. **Exact known answers.** A known answer is fixed by construction or calculated to any required precision from the mechanism that generates the data. It is never estimated by the method itself or by another method.
+3. **Realism as far as the known answer allows.** Each claim is tested on the most realistic data for which its known answer is exact. Realism serves the operating conditions that make selection hard (see [What makes selection hard](#what-makes-selection-hard)).
+4. **Judged per basin.** Rates are estimated within each basin and standardized by that basin's own variance. They are never pooled across basins.
+5. **Fixed in advance.** Cases, counts, precision targets and pass criteria are fixed before any run. So are the rules of the comparable selection techniques used as benchmarks (the comparators; [Comparison with published practice](#comparison-with-published-practice)).
+6. **Quality of evidence first.** Counts follow from the precision each claim needs, and the simulation cost follows from the counts.
+7. **Reproducible.** Every seed is recorded, so that any realization or draw can be reproduced.
+
+### Terms
+
+- **Basin.** One of the testbed basins, with its observed forcing and its true flow.
+- **Claim.** A testable statement that the selection methodology relies on for correct decisions.
+- **Case.** A test of one claim under one set of conditions. It fixes one structure of formulations (which formulations exist and how they relate to the observations), one basin, one record length, time step and censoring, and one level of the condition varied.
+- **Realization.** One complete set of generated data for a case. The observations and every formulation each receive a new draw of their independent errors, while the true flow and the weather stay fixed. Realizations measure how decisions vary with the data the method meets in one basin.
+- **Draw.** Within one realization, a new copy of the independent noise of one planted null candidate, with everything else held fixed. Draws measure how often a test rejects for one realization's data, which is how calibration is judged.
+- **Record.** The whole simulation period or a sub-period of it.
+
+### Structure of the tests
+
+#### Four parts
+
+1. **Semi-synthetic known-answer tests.** Some answers can be fixed by how the formulations are built. These are whether a formulation adds any information, which sets carry the same information, and whether a relationship has a nonlinear or state-dependent part. A formulation built as a function of others times independent noise adds nothing given them. A composite carries exactly the information of its parts. A component adds information if no selected formulation carries that component. These answers do not require a simplified hydrology, so they are tested on realistic hydrologic data. The true flows are simulated by hydrologic models calibrated to each basin and run on the basin's observed weather. The formulations carry errors that pass through the models. In statistics, this design is called a plasmode simulation, in which realistic data carry planted structure whose effect is known (Franklin et al., 2014). In hydrology, it is a virtual experiment on a model taken as truth (Weiler and McDonnell, 2004).
+2. **Fully synthetic known-answer tests.** How much information a formulation adds cannot be fixed by construction. It must be calculated from the joint distribution of the observations and formulations, and that distribution is unknown under a hydrologic model's dynamics. The claims that depend on this amount are therefore tested on series built from independent random components with known distributions. Each tier's quantity can then be calculated to any precision and compared with the acceptance floor and the escalation floor. The acceptance floor is the floor above which a formulation is selected. The escalation floor is the floor above which selection moves to a more general tier, such as from the linear tier to the nonlinear tier. The series take their statistics from the same basins (see [What makes selection hard](#what-makes-selection-hard) and [Fully synthetic series](#fully-synthetic-series)).
+3. **Sensitivity.** Semi-synthetic runs of the whole pipeline at increasing record lengths. These determine the amount of data required to select models in different contexts, such as different effective sample sizes and signal strengths. Power at record length N is the share of realizations whose decision matches the large-sample decision. It measures sensitivity, not correctness. The large-sample decision must be the same at every N, so each realization's weather comes from a stationary weather generator. This is the semiparametric generator of Steinschneider and Brown (2013), which is fitted to each basin's NLDAS forcing. The same forcing drives the semi-synthetic true flows.
+4. **Consistency on real data.** Real hydrologic models of several structures are run on each basin's forcing, calibrated to the basin and compared with its observed flow. The record is split into two periods, and the method is applied to each. The agreement of the selections between the periods is measured. No answer is known. Agreement measures the consistency of selection with real models and observations, and disagreement may come from the method or from change between the periods. Power is limited by the length of each period. The comparators (see [Comparison with published practice](#comparison-with-published-practice)) are applied in the same way.
+
+#### The testbed basins
+
+Each part is built against a common testbed of hydrologic basins, which is composed of 17 basins from the CAMELS testbed (Newman et al., 2015; Addor et al., 2017; [Testbed basins and semi-synthetic data](#testbed-basins-and-semi-synthetic-data)). The semi-synthetic and consistency tests run hydrologic models on their forcing. The fully synthetic tests use each testbed basin to generate a corresponding synthetic basin, whose statistics closely reproduce those of the testbed basin that make selection hard. Results are reported per basin.
+
+#### What makes selection hard
+
+Every decision tests a statistic that is a mean of influence terms. These are functions of the residuals of the observations and of a candidate, given the selected formulations and the season, at the same time step. Difficulty has three sources.
+
+1. **The quantity tested, relative to its floor.** This quantity describes how the observations, the candidate, the selected formulations and the season vary together at the same time step, over all the time steps of the record. It does not depend on how values at one time step relate to values at another. It is shaped by how much information a candidate adds, how correlated the formulations are, nonlinear and state-dependent relations, variance that changes with the season and with flow, skewness, zero flow and censoring.
+2. **The precision of the statistic.** Its variance is the long-run variance of the influence terms divided by the record length (Kiefer and Vogelsang, 2005). The influence terms are products of residuals. Their long-run variance depends on the spread and tails of the residuals. It also depends on how the influence terms are correlated across time steps at all lags. That correlation is set by how long departures last and how they decay, which is the shape of the hydrograph, recessions included.
+3. **Whether the approximations hold.** The fixed-b and dependent wild bootstrap approximations need enough effectively independent blocks. They fail when a few events carry most of the statistic (MacKinnon and Webb, 2017). This depends on the same duration and decay of departures, and on how concentrated the variation is in a few events. It can also depend on features that correlations between pairs of time steps do not describe, such as the joint behaviour of values at three time steps.
+
+The semi-synthetic tests carry all of these through the hydrologic models. The fully synthetic series are built to reproduce each basin's attributes that determine the quantity tested and the precision of the statistic. They are compared with the basin on the attributes that measure all three sources of difficulty (see [Comparison with the testbed basins](#comparison-with-the-testbed-basins)).
+
+#### Model structures
+
+Any hydrologic model run on a basin's forcing can serve as the truth. Given a truth, formulations assume one of two types:
+- **Runs of the other models,** which carry errors of structure.
+- **Reruns of the truth model** with errors in its forcing, storage or routing, which carry errors within the structure.
+
+Each model takes the truth role in turn, so no structure is privileged. The differences between structures represent the structural errors, whichever model is the truth. This follows the perfect-model experiments used for climate models (Knutti et al., 2017). The semi-synthetic tests are repeated for each truth. The first model is SAC-SMA/Snow-17, calibrated on NLDAS forcing (Newman et al., 2015). With this model alone, the formulations are reruns within its structure. Further structures are run in the NextGen framework on the 17 basins over the CAMELS period. They use the same forcing, are calibrated to each basin and report their runoff components where the model has them. Adding a structure repeats only those parts of the design that depend on model structure, which are parts 1, 3 and 4 (see [Four parts](#four-parts)).
+
+### Testbed basins and semi-synthetic data
+
+#### Basins
+
+Running each test on every CAMELS basin is computationally prohibitive, because the claims are largely statistical. They must be evaluated through repetition to a prescribed precision. Instead, the claims are tested on a subset of CAMELS basins (Addor et al., 2017; Newman et al., 2015) in two groups, chosen by rules fixed in advance:
+
+1. **Representative group.** Nine basins are drawn at random with a fixed seed, stratified by region (HUC-02). Common conditions, favourable ones included, then appear in roughly the proportion in which they occur in CAMELS. By chance, this group can include basins with the conditions of the stress group. Results here describe typical performance.
+2. **Stress group.** Two basins are chosen for each of four conditions known to stress the tests, so that each condition is seen in two basins. Each type is defined by the attribute that stresses it. These are the snow fraction of precipitation (snowmelt), the frequency of zero flow (intermittent), the Richards–Baker flashiness index of hourly flow (flashy; Baker et al., 2004) and the baseflow index (baseflow-dominated). A basin belongs to a type when its defining attribute is in the upper decile and its attributes for the other types are not. Each type's basins therefore stress mainly their own condition. Attributes cluster, and snowmelt basins, for example, are often persistent, so a type's basins also carry some of the other conditions. Within a type, the basins nearest the type's median on standard hydrologic signatures are chosen, from different regions where possible. They are chosen among the basins with hourly observed flow (Gauch et al., 2021).
+
+| Type | What it stresses | Basins |
+|---|---|---|
+| Representative | common conditions, in proportion | 01139000, 02011400, 02350900, 03140000, 05592575, 06803530, 08164600, 10343500, 14166500 |
+| Snowmelt | strong seasonality, an abrupt seasonal change of regime | 09081600, 12447390 |
+| Intermittent | zero flow, skewness, censoring | 11124500, 05595730 |
+| Flashy | skewness, short memory, sub-daily timing errors | 07060710, 08200000 |
+| Baseflow-dominated | long memory | 02111500, 01580000 |
+
+Each basin is described briefly below, with a link to its USGS monitoring page. The attributes are from CAMELS (Addor et al., 2017). Aridity is the ratio of mean potential evapotranspiration to mean precipitation, and the baseflow index is the share of flow from baseflow.
+
+| Basin | Name | Type | Latitude, longitude | Area (km²) | Mean elevation (m) | Hydrology |
+|---|---|---|---|---|---|---|
+| [01139000](https://waterdata.usgs.gov/monitoring-location/USGS-01139000/) | Wells River at Wells River, VT | Representative | 44.150, -72.065 | 246 | 373 | precipitation 1145 mm per year, heaviest in summer; aridity 0.67; 25% as snow; baseflow index 0.57 |
+| [02011400](https://waterdata.usgs.gov/monitoring-location/USGS-02011400/) | Jackson River near Bacova, VA | Representative | 38.042, -79.881 | 408 | 784 | precipitation 1201 mm per year, heaviest in spring; aridity 0.77; 13% as snow; baseflow index 0.54 |
+| [02350900](https://waterdata.usgs.gov/monitoring-location/USGS-02350900/) | Kinchafoonee Creek near Dawson, GA | Representative | 31.764, -84.253 | 1365 | 140 | precipitation 1328 mm per year, heaviest in winter; aridity 0.87; 0% as snow; baseflow index 0.62 |
+| [03140000](https://waterdata.usgs.gov/monitoring-location/USGS-03140000/) | Mill Creek near Coshocton, OH | Representative | 40.363, -81.862 | 70 | 288 | precipitation 1064 mm per year, heaviest in summer; aridity 0.84; 9% as snow; baseflow index 0.44 |
+| [05592575](https://waterdata.usgs.gov/monitoring-location/USGS-05592575/) | Hickory Creek near Brownstown, IL | Representative | 38.937, -88.953 | 115 | 176 | precipitation 1090 mm per year, heaviest in spring; aridity 0.90; 6% as snow; baseflow index 0.18; zero flow on 18% of days |
+| [06803530](https://waterdata.usgs.gov/monitoring-location/USGS-06803530/) | Rock Creek near Ceresco, NE | Representative | 41.016, -96.544 | 310 | 377 | precipitation 783 mm per year, heaviest in summer; aridity 1.16; 10% as snow; baseflow index 0.42 |
+| [08164600](https://waterdata.usgs.gov/monitoring-location/USGS-08164600/) | Garcitas Creek near Inez, TX | Representative | 28.891, -96.819 | 254 | 37 | precipitation 1133 mm per year, heaviest in spring; aridity 1.22; 0% as snow; baseflow index 0.12; zero flow on 7% of days |
+| [10343500](https://waterdata.usgs.gov/monitoring-location/USGS-10343500/) | Sagehen Creek near Truckee, CA | Representative | 39.432, -120.238 | 28 | 2157 | precipitation 938 mm per year, heaviest in winter; aridity 1.10; 71% as snow; baseflow index 0.59 |
+| [14166500](https://waterdata.usgs.gov/monitoring-location/USGS-14166500/) | Long Tom River near Noti, OR | Representative | 44.050, -123.426 | 227 | 250 | precipitation 1845 mm per year, heaviest in winter; aridity 0.61; 1% as snow; baseflow index 0.55 |
+| [09081600](https://waterdata.usgs.gov/monitoring-location/USGS-09081600/) | Crystal River above Avalanche Creek, near Redstone, CO | Snowmelt | 39.232, -107.227 | 433 | 2991 | precipitation 978 mm per year, heaviest in winter; aridity 1.50; 66% as snow; baseflow index 0.61 |
+| [12447390](https://waterdata.usgs.gov/monitoring-location/USGS-12447390/) | Andrews Creek near Mazama, WA | Snowmelt | 48.823, -120.146 | 58 | 1701 | precipitation 935 mm per year, heaviest in winter; aridity 0.86; 78% as snow; baseflow index 0.53 |
+| [11124500](https://waterdata.usgs.gov/monitoring-location/USGS-11124500/) | Santa Cruz Creek near Santa Ynez, CA | Intermittent | 34.597, -119.909 | 192 | 680 | precipitation 750 mm per year, heaviest in winter; aridity 1.55; 2% as snow; baseflow index 0.44; zero flow on 26% of days |
+| [05595730](https://waterdata.usgs.gov/monitoring-location/USGS-05595730/) | Rayse Creek near Waltonville, IL | Intermittent | 38.254, -89.040 | 237 | 152 | precipitation 1133 mm per year, heaviest in spring; aridity 0.86; 6% as snow; baseflow index 0.14; zero flow on 13% of days |
+| [07060710](https://waterdata.usgs.gov/monitoring-location/USGS-07060710/) | North Sylamore Creek near Fifty Six, AR | Flashy | 35.995, -92.213 | 150 | 273 | precipitation 1350 mm per year, heaviest in spring; aridity 0.82; 5% as snow; baseflow index 0.33 |
+| [08200000](https://waterdata.usgs.gov/monitoring-location/USGS-08200000/) | Hondo Creek near Tarpley, TX | Flashy | 29.570, -99.247 | 249 | 464 | precipitation 874 mm per year, heaviest in autumn; aridity 1.42; 0% as snow; baseflow index 0.42; zero flow on 4% of days |
+| [02111500](https://waterdata.usgs.gov/monitoring-location/USGS-02111500/) | Reddies River at North Wilkesboro, NC | Baseflow-dominated | 36.175, -81.169 | 234 | 454 | precipitation 1309 mm per year, heaviest in spring; aridity 0.82; 5% as snow; baseflow index 0.72 |
+| [01580000](https://waterdata.usgs.gov/monitoring-location/USGS-01580000/) | Deer Creek at Rocks, MD | Baseflow-dominated | 39.630, -76.403 | 244 | 174 | precipitation 1253 mm per year, heaviest in spring; aridity 0.74; 8% as snow; baseflow index 0.72 |
+
+#### The true flow (SAC-SMA/Snow-17)
+
+This section describes the true flow of the first model structure. Other structures are added to widen the range of structural errors (see [Model structures](#model-structures)).
+
+1. **Model.** The model is Snow-17 and SAC-SMA with gamma unit-hydrograph routing, as in the CAMELS benchmark (Newman et al., 2015). The code is NCAR's Snow17SacUH at a fixed version, with the routed runoff components reported. Each basin is run with its CAMELS parameters calibrated on NLDAS forcing. Of the CAMELS calibration runs, the one used has the highest Nash–Sutcliffe efficiency over the calibration period (October 1980 to September 1995).
+2. **Forcing and start.** The model is driven by the basin's CAMELS NLDAS forcing (NLDAS-2; Xia et al., 2012) and the CAMELS potential evapotranspiration of the selected run. It starts from the CAMELS soil states.
+3. **Transmission loss.** A constant channel loss is subtracted from the simulated flow, which is zero below it, as in the NWS channel-loss operation for losing streams. The loss is set so that the frequency of zero flow equals that of the USGS record over the days with an observation. It is zero in perennial basins.
+4. **Components.** SAC-SMA's runoff components are each routed through the basin's unit hydrograph. They are the fast component (surface, direct and impervious-area runoff), interflow and baseflow, and they add up to the simulated flow. The loss is taken from baseflow first, so that the components still add up to the true flow. The known answers do not depend on the components' names. The components are described by their speed and persistence, and each basin's shares are reported.
+
+**Checks of the model.** The build is checked against the CAMELS NLDAS simulations of each basin, started from the CAMELS soil states. Agreement in Nash–Sutcliffe efficiency and mean flow is reported per basin. The CAMELS version of Snow-17 retains more cold content in the snowpack (the heat deficit that must be met before melt begins) than the version used here, so agreement is lower in snowmelt basins. The true flow is the suite's own run, so this difference affects realism but not any answer.
+
+**Fit to the observed flow.** The fit of each basin's true flow to its observed flow is reported as a description of realism, with plots. The Nash–Sutcliffe efficiency of the CAMELS best NLDAS runs is 0.41–0.93 over the calibration period and 0.29–0.81 over the validation period. It is lowest in 08164600 and 06803530.
+
+#### Observations
+
+In the semi-synthetic tests, the observations are derived from the modeled truth, together with a statistical model of the measurement error. The USGS record supplies only the days on which observations are missing and the frequency of zero flow (see [The true flow](#the-true-flow-sac-smasnow-17)). In the consistency tests (part 4), the USGS observations are used directly. In the fully synthetic tests, the observations are the synthetic truth times a persistent multiplicative error (see [Construction](#construction)).
+
+Measurement error depends on the type of gauge and its setting. The model of measurement error used by the semi-synthetic tests represents a stage–discharge station with periodic gaugings, the most common type of gauge in the USGS network, and is as follows. The flow is gauged every 6 weeks, the USGS visiting interval, with a relative measurement error whose 95% limits run from 25% at the lowest flows to 13% at the highest (Coxon et al., 2015). Each water year's rating is a power law fitted to the gaugings of that year and the two years before it, which is about 26 gaugings. The observed flow is that rating applied to the true flow. Its error is systematic within each rating, changes between ratings, and grows outside the gauged range, above all for floods. The recorded stage also carries a sensor offset, which is held for each 30-day period between recalibrations and is independent between periods. Its 95% half-width is 8% of flow (Horner et al., 2018). The observed flow is zero where the true flow is zero, and missing where the USGS observation is missing.
+
+#### Formulations
+
+Each formulation is the model rerun with errors in its inputs or structure, or a component of the true flow with persistent error. Each persistent error takes the persistence of the streamflow component it represents.
+
+- **F1.** The model is run on precipitation with storm timing errors and amplitude errors. A timing error moves a storm by up to 3 hours either way, which at the daily step moves rain across day boundaries. F1 also has a melt factor in error and persistent error in its baseflow.
+- **F1E.** F1 with potential evapotranspiration 10% too high. This error acts through storage and changes the ordering of flows.
+- **F2T.** The total flow of a model whose groundwater is good. It is F3's fast and interflow components plus the true baseflow with persistent multiplicative error. Its bare component, **F2**, is used where components are the point.
+- **F3.** The model with a slower unit hydrograph (its response 1.5 times slower), run on precipitation with storm-level undercatch.
+- **F4.** A centred 7-day moving average of F3.
+- **PT.** The total flow of a model that represents interflow well. It is F1's fast and baseflow components plus the true interflow with persistent multiplicative error, and it carries information beyond every other formulation. Its bare component, **P**, is used where components are the point.
+- **Components where they are the point.** Competing models simulate total flow, so the general cases use F2T and PT. The bare components serve three structures. These are fractional components (members individually poor but jointly complete), composites (a formulation that is an exact function of others) and a component that is zero most of the time.
+- **N0.** The model run on weather from outside the tested record. Each water year takes the weather of a water year drawn at random, with replacement, from the years outside the record, after a warm-up of 5 years on weather drawn in the same way. N0 is null given the season by construction, as a block bootstrap of whole water years (Efron and Tibshirani, 1993). It is built for 10- and 20-year records, where the pool of outside years gives year-to-year variety.
+- **N1, N2, N4.** A function of a stated set of formulations ({F1}, {F1, F2T} and {F1, F2T, F3, F4}) times independent persistent noise, whose skewness rises with the function. Each is null given its set by construction.
+- **NL1.** A convex function of F1 times independent noise. It is null given {F1} and related to F1 nonlinearly.
+- **Shared errors.** Two formulations carry a common error series, so that their errors are correlated as those of models that share forcing or structure are.
+- **Order-preserving biases.** A constant, a scale or a seasonal bias is applied to a formulation.
+
+**Transmission loss in the formulations.** Each formulation that reruns the model carries the same loss as the true flow, so that formulations differ from the truth only through their intended errors.
+
+#### Time step and period of record
+
+The model computes the volume of runoff over each time step, so the simulated flows are averages over the step, in depth per day or per hour. The USGS daily values are daily means.
+
+- **Daily.** The CAMELS record from October 1980 to December 2014 (34 years), with the CAMELS parameters calibrated at the daily step.
+- **Hourly.** Every basin is run on the hourly NLDAS forcing of the CAMELS hourly dataset (Gauch et al., 2021), with parameters calibrated at the hourly step against the observed hourly flow. Parameters are tied to the time step at which they were calibrated (Finnerty et al., 1997; Melsen et al., 2016), so each time step has its own true flows. The known answers hold at each time step by construction. The hourly tests follow the daily ones.
+- **Record lengths.** The tests use 10 and 20 years (non-overlapping sub-periods of the record) and the full record. N0 is used at 10 and 20 years only.
+
+### Fully synthetic series
+
+#### Construction
+
+Every quantity is on the analysis scale, which is the square root of flow. The pipeline receives the square of each constructed series and takes the square root itself.
+
+Each testbed basin corresponds to one synthetic basin. Its statistics are measured on the basin's simulated truth (see [The true flow](#the-true-flow-sac-smasnow-17)). They are the seasonal cycles of the mean and of the variance, the autocorrelation function, the skewness, the zero-flow share, and the size and persistence of the observation error.
+
+On each day of the year, the synthetic truth is the basin's seasonal mean plus its seasonal spread times the sum of four independent parts. These are a fast, a smooth, a slow and a white part. The fast and slow parts are first-order autoregressions. The smooth part is a second-order autoregression with a double root, which is smooth at short lags. Each part is given a skewed distribution by a gamma transform, with a skewness chosen to match the basin's skewness. The parts' shares and time scales are fitted to the basin's autocorrelation function. The fit allows for the effect of the gamma transform on the autocorrelation function, which is calculated exactly from the transform's Hermite expansion (Grigoriu, 1995), and it weights each lag by its sampling precision (Bartlett, 1946). A constant is subtracted and the result is set to zero below it, so that the series is zero as often as the basin's simulated truth. The observation error is a persistent multiplicative factor with the basin's size and persistence, and it is independent of everything else.
+
+Precision depends on how long departures last and how they decay, not on their direction (see [What makes selection hard](#what-makes-selection-hard)). As such, the synthetic series are required to represent the duration and rate of decay of departures, but not the asymmetry between fast rises and slow recessions.
+
+The four parts are the components of two constructions. They are independent and their distributions are known, so every answer can be calculated.
+
+- **Additive.** The observations are a sum of independent components plus observation error. Each formulation is a sum of some of the components. A formulation that lacks a component misses that component's information, and a formulation that combines components carries their sum.
+- **Multiplicative.** The observations are a product of independent lognormal factors times observation error. Each formulation carries some of the factors, with its own multiplicative lognormal error. This ensures synthetic formulation errors that are representative of real hydrologic modeling errors, which are proportional to flow, positive and skewed. On the square-root scale, the relations in this construction are close to linear at realistic spreads. Cases that require a nonlinear part, or information about spread alone, therefore use the additive construction.
+
+#### Comparison with the testbed basins
+
+The synthetic series are compared with each basin on the attributes that make selection hard (see [What makes selection hard](#what-makes-selection-hard)). These are the seasonal cycles of the mean and the variance, the skewness, the zero-flow share, the autocorrelation function, the autocorrelation function of squared departures, and the share of the variation carried by the largest events. The comparison is made on the series directly and never through the selection method. The basin's values are measured on its simulated truth and on its semi-synthetic model errors (formulation minus truth), because the residuals drive difficulty. Records of the basin's length are generated, and a statistic passes when the basin's value lies within the central 99% of the generated values.
+
+#### Known answers
+
+How much information a formulation C adds about the observations O, given a set of formulations Z and the time of year, is calculated for each tier's own quantity.
+
+| Tier | Quantity | Additive construction | Multiplicative construction |
+|---|---|---|---|
+| Linear | Squared partial correlation on the square-root scale | From the components' moments | From lognormal moments |
+| Nonlinear | Share of the remaining variation of O explained by its conditional mean | Numerical integration over the components' distributions | Closed form |
+| Free-form | Conditional mutual information | Numerical integration, or closed form when Gaussian | Closed form. Mutual information is unchanged by a monotone transform of each series, so it equals its value for the Gaussian logarithms |
+
+The time of year enters through the known seasonal parameters, and each answer is an average over the days of the year. Persistence does not change any answer, because every tier compares series at the same time step. It changes only how hard the answer is to reach. Each calculation is checked against a long simulation of the same construction, of a million time steps or more. The check verifies the calculation, and the calculation is the answer.
+
+#### Cases
+
+| Case | Built as | Claims | Expected tier in the pipeline | Answer in each tier | Factors |
+|---|---|---|---|---|---|
+| A formulation that adds a set amount | A component that no other formulation carries, scaled to 0.5, 1, 2 or 4 times the acceptance floor (additive) | C9 | Linear | The amount, which is the same in the linear and nonlinear tiers, and its information in the free-form tier | Amount, record length, censoring and number of formulations |
+| A formulation related to the observations through a threshold | The observations depend on the formulation above a threshold only (additive) | C10 | Linear when the linear part reaches the acceptance floor. Nonlinear when it does not and the nonlinear part reaches the escalation floor. Not selected otherwise | The linear part in the linear tier, and the full contribution in the nonlinear tier | The two parts, set on either side of the two floors |
+| A formulation whose effect reverses between states | The formulation is the set's information plus its own departure, which is independent of the set. The observations carry the departure times the set's centred state, so the effect reverses between wet and dry states and averages to nothing (additive) | C10 | Nonlinear when the reversing part reaches the escalation floor. Not selected otherwise | Zero in the linear tier, and the reversing part's share in the nonlinear tier | The reversing part at 0.5, 1, 2 and 4 times the escalation floor, with the formulation strongly correlated with the set |
+| A formulation that informs only the spread | The spread of the observation error depends on the formulation, and the expected observations do not (additive) | C11 | Not selected. The cascade does not reach the free-form tier on information about spread alone | Zero in the linear and nonlinear tiers, and its information in the free-form tier | Its information at 0.5 to 4 times the free-form floor |
+| Two formulations of the same factor with different errors | Multiplicative factors with independent errors of chosen sizes (multiplicative) | C12 | Linear, or nonlinear if the linear adjustment test moves selection on | The amounts in each tier | The second formulation adds 0.5 to 2 times the floor beyond the first |
+
+Each case is run through each tier alone and scored against that tier's answer. It is also run through the pipeline and scored on the selection and on the tier in which selection ends. The expected tier follows from the method's rules. Selection moves to the nonlinear tier when the round's best formulation is not accepted in the linear tier and its nonlinear or state-dependent part reaches the escalation floor. The free-form tier is reached only through the nonlinear tier's test of state dependence, which examines the conditional mean.
+
+**Censoring.** Censoring emphasizes high flows. Each series is truncated to the censoring threshold, so that flows below the threshold count only as not exceeding it, while flows above it count by how far they exceed it. Censoring at the 0.9 quantile is a factor of every case, and each tier's answer is calculated on the censored series. The nonlinear tier's answer is calculated by integration over the components. The free-form tier's answer comes from the probability of falling below the threshold and the density above it. The linear tier's answer is the partial correlation given the set and the true censored means. The accuracy of the censoring device is scored separately, by comparing its censored means with the true censored means in the linear and nonlinear tiers (C13).
+
+**Time step.** Every case is run at the daily step. The cases that test selection against the floor are also run at the hourly step, with the generator's time scales converted to hours.
+
+### Claims and tests
+
+Each claim is listed once, with the cases that test it, its application, its known answer, what is measured and its pass criterion. Part 1 is semi-synthetic, and part 2 is fully synthetic, with its cases defined in [Cases](#cases). Per-test runs apply one round's tests to the data without the search. Full runs apply the whole pipeline.
+
+| Claim | Assertion | Cases | Application | Known answer | Measured | Pass criterion |
+|---|---|---|---|---|---|---|
+| **C1** | A formulation that adds nothing given a set is selected at most at the level α, in every tier | N0, N1, N2 and N4 given their sets. Threats are varied one at a time: persistence, flow-dependent error, shared errors, curved conditioning (NL1), censoring, short record and many candidates | Part 1, per-test runs | Not selected | The rate of significant results per realization, from draws, with the acceptance rate alongside | A realization fails when its rate exceeds α by more than two of its own standard errors, about 2.5% one-sided. The share failing, per basin and threat, is compared with 2.5% |
+| **C2** | A formulation carrying information no other formulation carries is selected, with power that grows with record length | PT given the other formulations, at 4–5 steps of its error and at each record length | Part 1, per-test runs | Selected | Power per step, basin, time step and record length | Power rises with record length and falls with the error. This characterizes the method and has no pass or fail |
+| **C3** | Escalation tests reject at most at α where the linear tier is valid | Exact nulls, and a relationship that is linear by construction | Part 1, per-test runs | Not escalated | Escalation rate | As C1 |
+| **C4** | The cascade escalates where the relationship is nonlinear or state-dependent | Curvature and effect-modification strength in steps, built into the observations | Part 1, per-test runs | Escalated, increasingly with strength | Escalation rate against strength | The rate rises with strength. This characterizes the method |
+| **C5** | A near-copy is never kept over a distinguishable original, and indistinguishable copies are reported as exchangeable | A near-copy of a selected formulation, degraded in steps | Part 1, full runs | The original kept, and the copy exchangeable when indistinguishable | Rate of each class against degradation | The copy is kept over a distinguishable original at most at rate α |
+| **C6** | A composite is not kept beside its parts, and the alternative sets are reported | Components {1, 2} and their sum, and fractional components | Part 1, full runs | Each alternative set reported, and the composite not kept beside its parts | Rate of a correct final set and classes | Rate with its interval, per structure and basin |
+| **C7** | The search recovers the minimal sets where the construction fixes them | One informative formulation with redundant ones; three fractional components; composites; near-copies; shared errors; all null. Each censored and not | Part 1, full runs | The minimal sets fixed by construction | Rate of a correct final set, and class accuracy | Rate with its interval. The all-null structure selects nothing beyond the baseline at a rate at or below α |
+| **C8** | Selection ignores biases that post-processing can remove, and counts errors that change the ordering of flows | One formulation with constant, scale and seasonal bias in steps, with F1E as a control | Part 1, full runs | Selection and class unchanged, while the control may change | Selection and class against bias size | Unchanged at every step, up to Monte Carlo error |
+| **C9** | A formulation is accepted against the acceptance floor, power grows with the amount of information it adds, and formulations at or above the floor are ruled out at most at α | A formulation that adds a set amount, 0.5–4 times the floor | Part 2, per-test and full runs | The amount | Acceptance and ruled-out rates against the amount | Ruled out at most at α at or above the floor, with acceptance rising through the floor |
+| **C10** | Selection moves to the nonlinear tier when, and only when, the linear part is below the acceptance floor and the nonlinear or state-dependent part reaches the escalation floor | A threshold relation, and an effect that reverses between states | Part 2, full runs | The tier, from the calculated parts | Rate of each final tier | The expected tier's rate rises through the floors, with escalation at most at α below them |
+| **C11** | Information about spread alone is found by the free-form tier against its floor | A formulation informative about spread only | Part 2, per-test runs | The information | Free-form acceptance against the amount | Acceptance rises through the floor and is at most α at zero |
+| **C12** | Of two formulations of the same process, each is selected according to how much information it adds beyond the other | Two formulations of one factor, with errors of chosen size | Part 2, full runs | The amounts | Selection of each against its amount | As C9 |
+| **C13** | The censoring device recovers the censored means | Every part 2 case, censored | Part 2, per-test runs | The censored means | Error of the device's means | Within the numerical precision of the answer and Monte Carlo error |
+
+Censoring is a factor of C1, C2, C7 and every part 2 case. Every case runs at the daily step. The hourly tests repeat the per-test cases and the full-run cases whose cost allows.
+
+C8 follows largely from the design. The tiers remove the season, and a scale bias leaves the correlations on the square-root scale unchanged, while a constant bias changes them only slightly through the square root. C8 is checked with a small share of the budget.
+
+### Comparison with published practice
+
+The comparators are published decision rules, applied as published, with their own metrics and thresholds and no tuning. They answer a different question from the method's. They ask which formulations perform well enough, not which carry unique information. The comparison therefore reports what each rule concludes on structures whose answer is known, and it is not a contest at a shared goal. The exception is the rule of Knoben et al. (2025), which claims a minimal set and is scored against the known one.
+
+**Rules.**
+1. **Within a margin of the best** (Frame et al., 2025). Every formulation whose normalized Nash–Sutcliffe efficiency is within 0.2 of the best is kept. With a margin of zero, this is the best formulation per basin, which is the common practice in intercomparisons. Both are reported.
+2. **Performance-equivalent set and set cover** (Knoben et al., 2025). In each basin, every formulation is kept whose Kling–Gupta efficiency is not below the 5th percentile of the best formulation's, from a block bootstrap of water years (1,000 resamples). Across the basins of a group, the rule takes the smallest set of formulations that covers every basin.
+
+**Applied to.** The structures of C5–C8, on raw simulations without bias correction, as in practice, over the same records as the method. In part 4, the rules are applied to each period, as the method is.
+
+**Reported.** For each rule and structure, the rate at which the rule keeps the composite and drops its parts, keeps both of two near-copies, drops a biased formulation that carries unique information, and changes its decision under a bias that post-processing removes. For rule 2, the rate at which it returns the known minimal set. In part 4, the agreement of each rule's selections between the periods.
+
+### Counts
+
+| Claims | Counts |
+|---|---|
+| C1, C3 | About 475 draws per realization (a standard error of about 1% at α = 5%), and 10 realizations per basin and threat |
+| C2, C4 | About 100 realizations per point (±5%) |
+| C5, C6 | About 100 realizations per step |
+| C7 | 50–100 realizations per structure and basin |
+| C8 | 20 realizations per step |
+| C9–C13 | About 150 realizations per point for rates near α (to distinguish 0.10 from 0.05), and about 100 for other rates (±0.10) |
+
+### What the tests cannot show
+
+- **Amounts under realistic dynamics.** The claims that depend on how much information a formulation adds (C9–C13) are tested only on the fully synthetic series, whose dynamics are simpler than a hydrologic model's. The synthetic series do not reproduce recession behaviour or the full flow duration curve, and features beyond the attributes in [What makes selection hard](#what-makes-selection-hard) are not set. Their realism is bounded by the comparison in [Comparison with the testbed basins](#comparison-with-the-testbed-basins).
+- **Zero flow in the synthetic series.** In the three basins where flow is often zero, the synthetic series match the zero-flow share but only approximately the spread and skewness.
+- **Errors without a calculable amount.** Errors that pass through a model, timing errors and errors that change with the state have no calculable amount. They appear in the semi-synthetic tests, for the claims that need no amount. In the fully synthetic cases, a formulation's departure from the selected formulations is independent of them, so effect modification enters only in that form.
+- **Stationarity.** The synthetic series are stationary by construction.
+- **Structures not run.** Structural error is represented by the model structures run (see [Model structures](#model-structures)). With SAC-SMA/Snow-17 alone, it is represented by errors within one structure.
+- **Errors unlike those built in.** Real formulations may have errors that relate to the observations in ways that no structure here produces.
+- **Weather and basins beyond those used.** Each basin has one observed weather sequence, so variation in weather enters through the basins, the sub-periods and, in part 3, the weather generator.
+- **How well each model represents each basin.** The true flow is a plausible flow for the basin, not its observed flow.
+- **Correctness on real data.** Part 4 measures consistency, not correctness. The method's results at scale on real models are the subject of the second paper, over the full record and many more basins.
+- **The comparators' performance at their own goals,** such as prediction or coverage of many basins.
+
+## Appendix H: Earlier known-answer tests (superseded)
+
+These tests are superseded by [Appendix G](#appendix-g-known-answer-tests).
+
 Each test builds synthetic basins with a daily flow time step whose minimal set of formulations is known by construction. A replicate is correct when its final set is a minimal set.
 
 **Three flow components.** The observations are a seasonal cycle plus baseflow, interflow and quickflow, with a multiplicative error:
@@ -1296,6 +1546,7 @@ with the $\nu_t$ independent. The formulations have the same roles and are forme
 - Babaud, J., Witkin, A. P., Baudin, M. and Duda, R. O. (1986). Uniqueness of the Gaussian kernel for scale-space filtering. *IEEE Transactions on Pattern Analysis and Machine Intelligence* 8(1), 26–33.
 - Bach, F. (2013). Sharp analysis of low-rank kernel matrix approximations. *Proceedings of the 26th Annual Conference on Learning Theory*, PMLR 30, 185–209.
 - Bai, S., Taqqu, M. S. and Zhang, T. (2016). A unified approach to self-normalized block sampling. *Stochastic Processes and their Applications* 126(8), 2465–2493.
+- Baker, D. B., Richards, R. P., Loftus, T. T. and Kramer, J. W. (2004). A new flashiness index: characteristics and applications to midwestern rivers and streams. *Journal of the American Water Resources Association* 40(2), 503–522.
 - Barlow, R. E., Bartholomew, D. J., Bremner, J. M. and Brunk, H. D. (1972). *Statistical Inference under Order Restrictions*. Wiley, London.
 - Bartlett, M. S. (1935). Some aspects of the time-correlation problem in regard to tests of significance. *Journal of the Royal Statistical Society* 98(3), 536–543.
 - Bartlett, M. S. (1938). Further aspects of the theory of multiple regression. *Mathematical Proceedings of the Cambridge Philosophical Society* 34(1), 33–40.
@@ -1334,6 +1585,7 @@ with the $\nu_t$ independent. The formulations have the same roles and are forme
 - Cohen, J. (1988). *Statistical Power Analysis for the Behavioral Sciences*, 2nd edition. Lawrence Erlbaum.
 - Cohen, J. and Nee, J. C. M. (1987). A comparison of two noncentral F approximations, with applications to power analysis in set correlation. *Multivariate Behavioral Research* 22(4), 483–490.
 - Cover, T. M. and Thomas, J. A. (2006). *Elements of Information Theory*, 2nd edition. Wiley.
+- Coxon, G., Freer, J., Westerberg, I. K., Wagener, T., Woods, R. and Smith, P. J. (2015). A novel framework for discharge uncertainty quantification applied to 500 UK gauging stations. *Water Resources Research* 51(7), 5531–5546.
 - Craig, J. R., Brown, G., Chlumsky, R., Jenkinson, R. W., Jost, G., Lee, K., Mai, J., Serrer, M., Sgro, N., Shafii, M., Snowdon, A. P. and Tolson, B. A. (2020). Flexible watershed simulation with the Raven hydrological modelling framework. *Environmental Modelling & Software* 129, 104728.
 - Cunnane, C. (1979). A note on the Poisson assumption in partial duration series models. *Water Resources Research* 15(2), 489–494.
 - Dal Molin, M., Kavetski, D. and Fenicia, F. (2021). SuperflexPy 1.3.0: an open-source Python framework for building, testing, and improving conceptual hydrological models. *Geoscientific Model Development* 14, 7047–7072.
@@ -1350,14 +1602,17 @@ with the $\nu_t$ independent. The formulations have the same roles and are forme
 - Duan, N. (1983). Smearing estimate: a nonparametric retransformation method. *Journal of the American Statistical Association* 78(383), 605–610.
 - Duan, Q., Ajami, N. K., Gao, X. and Sorooshian, S. (2007). Multi-model ensemble hydrologic prediction using Bayesian model averaging. *Advances in Water Resources* 30, 1371–1386.
 - Duan, Q., Schaake, J., Andréassian, V., Franks, S., Goteti, G., Gupta, H. V., Gusev, Y. M., Habets, F., Hall, A., Hay, L., Hogue, T., Huang, M., Leavesley, G., Liang, X., Nasonova, O. N., Noilhan, J., Oudin, L., Sorooshian, S., Wagener, T. and Wood, E. F. (2006). Model Parameter Estimation Experiment (MOPEX): an overview of science strategy and major results from the second and third workshops. *Journal of Hydrology* 320(1–2), 3–17.
+- Efron, B. and Tibshirani, R. J. (1993). *An Introduction to the Bootstrap*. Chapman & Hall, New York.
 - Elder, J. H. and Zucker, S. W. (1998). Local scale control for edge detection and blur estimation. *IEEE Transactions on Pattern Analysis and Machine Intelligence* 20(7), 699–716.
 - Fair, R. C. and Shiller, R. J. (1990). Comparing information in forecasts from econometric models. *American Economic Review* 80(3), 375–389.
 - Fay, M. P. and Follmann, D. A. (2002). Designing Monte Carlo implementations of permutation or bootstrap hypothesis tests. *American Statistician* 56(1), 63–70.
 - Fenicia, F., Kavetski, D. and Savenije, H. H. G. (2011). Elements of a flexible approach for conceptual hydrological modeling: 1. Motivation and theoretical development. *Water Resources Research* 47(11), W11510.
 - Ferro, C. A. T. and Segers, J. (2003). Inference for clusters of extreme values. *Journal of the Royal Statistical Society Series B* 65(2), 545–556.
 - Fine, S. and Scheinberg, K. (2001). Efficient SVM training using low-rank kernel representations. *Journal of Machine Learning Research* 2, 243–264.
+- Finnerty, B. D., Smith, M. B., Seo, D.-J., Koren, V. and Moglen, G. E. (1997). Space-time scale sensitivity of the Sacramento model to radar-gage precipitation inputs. *Journal of Hydrology* 203(1–4), 21–38.
 - Fraley, C., Raftery, A. E. and Gneiting, T. (2010). Calibrating multimodel forecast ensembles with exchangeable and missing members using Bayesian model averaging. *Monthly Weather Review* 138, 190–202.
 - Frame, J. M., Araki, R., Bhuiyan, S. A., Bindas, T., Rapp, J., Bolotin, L., Deardorff, E., Liu, Q., Haces-Garcia, F., Liao, M., Frazier, N. and Ogden, F. L. (2025). Machine learning for a heterogeneous water modeling framework. *Journal of the American Water Resources Association* 61(1), e70000.
+- Franklin, J. M., Schneeweiss, S., Polinski, J. M. and Rassen, J. A. (2014). Plasmode simulation for the evaluation of pharmacoepidemiologic methods in complex healthcare databases. *Computational Statistics & Data Analysis* 72, 219–226.
 - Frenzel, S. and Pompe, B. (2007). Partial mutual information for coupling analysis of multivariate time series. *Physical Review Letters* 99, 204101.
 - Frisch, R. and Waugh, F. V. (1933). Partial time regressions as compared with individual trends. *Econometrica* 1(4), 387–401.
 - Fukumizu, K., Gretton, A., Sun, X. and Schölkopf, B. (2008). Kernel measures of conditional dependence. *Advances in Neural Information Processing Systems* 20, 489–496.
@@ -1368,11 +1623,13 @@ with the $\nu_t$ independent. The formulations have the same roles and are forme
 - Gao, W., Oh, S. and Viswanath, P. (2018). Demystifying fixed k-nearest neighbor information estimators. *IEEE Transactions on Information Theory* 64(8), 5629–5661.
 - Garrick, M., Cunnane, C. and Nash, J. E. (1978). A criterion of efficiency for rainfall–runoff models. *Journal of Hydrology* 36(3–4), 375–381.
 - Gasser, T., Sroka, L. and Jennen-Steinmetz, C. (1986). Residual variance and residual pattern in nonlinear regression. *Biometrika* 73(3), 625–633.
+- Gauch, M., Kratzert, F., Klotz, D., Nearing, G., Lin, J. and Hochreiter, S. (2021). Rainfall–runoff prediction at multiple timescales with a single Long Short-Term Memory network. *Hydrology and Earth System Sciences* 25(4), 2045–2062.
 - Geyer, C. J. (1992). Practical Markov chain Monte Carlo. *Statistical Science* 7(4), 473–483.
 - Gignac, G. E. and Szodorai, E. T. (2016). Effect size guidelines for individual differences researchers. *Personality and Individual Differences* 102, 74–78.
 - Gneiting, T. and Ranjan, R. (2011). Comparing density forecasts using threshold- and quantile-weighted scoring rules. *Journal of Business & Economic Statistics* 29(3), 411–422.
 - Granger, C. W. J. (1969). Investigating causal relations by econometric models and cross-spectral methods. *Econometrica* 37(3), 424–438.
 - Gretton, A., Borgwardt, K. M., Rasch, M. J., Schölkopf, B. and Smola, A. (2012). A kernel two-sample test. *Journal of Machine Learning Research* 13, 723–773.
+- Grigoriu, M. (1995). *Applied Non-Gaussian Processes: Examples, Theory, Simulation, Linear Random Vibration, and MATLAB Solutions*. Prentice Hall, Englewood Cliffs.
 - Guggenberger, P. (2010). The impact of a Hausman pretest on the size of a hypothesis test. *Econometric Theory* 26(2), 369–382.
 - Gupta, H. V., Kling, H., Yilmaz, K. K. and Martinez, G. F. (2009). Decomposition of the mean squared error and NSE performance criteria: implications for improving hydrological modelling. *Journal of Hydrology* 377(1–2), 80–91.
 - Gupta, H. V., Wagener, T. and Liu, Y. (2008). Reconciling theory with observations: elements of a diagnostic approach to model evaluation. *Hydrological Processes* 22(18), 3802–3813.
@@ -1387,6 +1644,7 @@ with the $\nu_t$ independent. The formulations have the same roles and are forme
 - Hegger, R., Kantz, H. and Schreiber, T. (1999). [Practical implementation of nonlinear time series methods: the TISEAN package](https://arxiv.org/abs/chao-dyn/9810005). *Chaos* 9(2), 413–435.
 - Hernán, M. A., Hernández-Díaz, S. and Robins, J. M. (2004). A structural approach to selection bias. *Epidemiology* 15(5), 615–625.
 - Hoenig, J. M. and Heisey, D. M. (2001). The abuse of power: the pervasive fallacy of power calculations for data analysis. *The American Statistician* 55(1), 19–24.
+- Horner, I., Renard, B., Le Coz, J., Branger, F., McMillan, H. K. and Pierrefeu, G. (2018). Impact of stage measurement errors on streamflow uncertainty. *Water Resources Research* 54(3), 1952–1976.
 - Höge, M., Wöhling, T. and Nowak, W. (2018). A primer for model selection: the decisive role of model complexity. *Water Resources Research* 54(3), 1688–1715.
 - Holmes, C. M. and Nemenman, I. (2019). [Estimation of mutual information for real-valued data with error bars and controlled bias](https://link.aps.org/accepted/10.1103/PhysRevE.100.022404). *Physical Review E* 100, 022404.
 - Hotelling, H. (1936). Relations between two sets of variates. *Biometrika* 28(3/4), 321–377.
@@ -1434,8 +1692,10 @@ with the $\nu_t$ independent. The formulations have the same roles and are forme
 - Matalas, N. C. and Langbein, W. B. (1962). Information content of the mean. *Journal of Geophysical Research* 67(9), 3441–3448.
 - McInerney, D., Thyer, M., Kavetski, D., Lerat, J. and Kuczera, G. (2017). Improving probabilistic prediction of daily streamflow by identifying Pareto optimal approaches for modeling heteroscedastic residual errors. *Water Resources Research* 53(3), 2199–2239.
 - McMillan, H. K. (2021). A review of hydrologic signatures and their applications. *WIREs Water* 8(1), e1499.
+- Melsen, L., Teuling, A., Torfs, P., Zappa, M., Mizukami, N., Clark, M. and Uijlenhoet, R. (2016). Representation of spatial and temporal variability in large-domain hydrological models: case study for a mesoscale pre-Alpine basin. *Hydrology and Earth System Sciences* 20(6), 2207–2226.
 - Mesner, O. C. and Shalizi, C. R. (2021). Conditional mutual information estimation for mixed, discrete and continuous data. *IEEE Transactions on Information Theory* 67(1), 464–484.
 - Mizon, G. E. and Richard, J.-F. (1986). The encompassing principle and its application to testing non-nested hypotheses. *Econometrica* 54(3), 657–678.
+- Morris, T. P., White, I. R. and Crowther, M. J. (2019). Using simulation studies to evaluate statistical methods. *Statistics in Medicine* 38(11), 2074–2102.
 - Mudelsee, M. (2007). Long memory of rivers from spatial aggregation. *Water Resources Research* 43, W01202.
 - Muller, K. E., LaVange, L. M., Ramey, S. L. and Ramey, C. T. (1992). Power calculations for general linear multivariate models including repeated measures applications. *Journal of the American Statistical Association* 87(420), 1209–1226.
 - Muller, K. E. and Peterson, B. L. (1984). Practical methods for computing power in testing the multivariate general linear hypothesis. *Computational Statistics and Data Analysis* 2, 143–158.
@@ -1487,6 +1747,7 @@ with the $\nu_t$ independent. The formulations have the same roles and are forme
 - Smith, M. B., Koren, V., Zhang, Z., Zhang, Y., Reed, S. M., Cui, Z., Moreda, F., Cosgrove, B. A., Mizukami, N. and Anderson, E. A. (2012). Results of the DMIP 2 Oklahoma experiments. *Journal of Hydrology* 418–419, 17–48.
 - Spirtes, P., Glymour, C. and Scheines, R. (2000). *Causation, Prediction, and Search*, 2nd edition. MIT Press, Cambridge, MA.
 - Statnikov, A., Lytkin, N. I., Lemeire, J. and Aliferis, C. F. (2013). [Algorithms for discovery of multiple Markov boundaries](https://jmlr.org/papers/v14/statnikov13a.html). *Journal of Machine Learning Research* 14, 499–566.
+- Steinschneider, S. and Brown, C. (2013). A semiparametric multivariate, multisite weather generator with low-frequency variability for use in climate risk assessments. *Water Resources Research* 49(11), 7205–7220.
 - Steinwart, I. (2001). On the influence of the kernel on the consistency of support vector machines. *Journal of Machine Learning Research* 2, 67–93.
 - Stone, M. (1974). Cross-validatory choice and assessment of statistical predictions. *Journal of the Royal Statistical Society, Series B* 36(2), 111–147.
 - Sun, Y., Phillips, P. C. B. and Jin, S. (2008). Optimal bandwidth selection in heteroskedasticity-autocorrelation robust testing. *Econometrica* 76(1), 175–194.
@@ -1495,6 +1756,8 @@ with the $\nu_t$ independent. The formulations have the same roles and are forme
 - Towler, E., Foks, S. S., Dugger, A. L., Dickinson, J. E., Essaid, H. I., Gochis, D., Viger, R. J. and Zhang, Y. (2023). Benchmarking high-resolution hydrologic model performance of long-term retrospective streamflow simulations in the contiguous United States. *Hydrology and Earth System Sciences* 27, 1809–1825.
 - Tsamardinos, I., Aliferis, C. F. and Statnikov, A. (2003). Algorithms for large scale Markov blanket discovery. *Proceedings of the Sixteenth International FLAIRS Conference*, 376–380.
 - Weijs, S. V., Schoups, G. and van de Giesen, N. (2010). Why hydrological predictions should be evaluated using information theory. *Hydrology and Earth System Sciences* 14, 2545–2558.
+- Weiler, M. and McDonnell, J. (2004). Virtual experiments: a new approach for improving process conceptualization in hillslope hydrology. *Journal of Hydrology* 285(1–4), 3–18.
+- Xia, Y., Mitchell, K., Ek, M., Sheffield, J., Cosgrove, B., Wood, E., Luo, L., Alonge, C., Wei, H., Meng, J., Livneh, B., Lettenmaier, D., Koren, V., Duan, Q., Mo, K., Fan, Y. and Mocko, D. (2012). Continental-scale water and energy flux analysis and validation for the North American Land Data Assimilation System project phase 2 (NLDAS-2): 1. Intercomparison and application of model products. *Journal of Geophysical Research: Atmospheres* 117, D03109.
 - Štrumbelj, E. and Kononenko, I. (2014). Explaining prediction models and individual predictions with feature contributions. *Knowledge and Information Systems* 41(3), 647–665.
 - Theiler, J. (1986). Spurious dimension from correlation algorithms applied to limited time-series data. *Physical Review A* 34(3), 2427–2432.
 - Tipping, M. E. and Bishop, C. M. (1999). Probabilistic principal component analysis. *Journal of the Royal Statistical Society: Series B* 61(3), 611–622.
