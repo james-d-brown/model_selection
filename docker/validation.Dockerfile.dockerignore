@@ -1,0 +1,10 @@
+# Only the package, the validation studies and the project files go into the image
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!model_selection/
+!validation/
+**/__pycache__
+**/*.pyc
+**/*.egg-info

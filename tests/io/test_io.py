@@ -1,3 +1,4 @@
+import contextlib
 import os
 import sys
 import unittest
@@ -11,6 +12,23 @@ import pyarrow.parquet as pq
 from model_selection.io.basin import BasinData, load_basin
 from model_selection.io.units import convert_streamflow_units
 from model_selection.io.usgs import pull_usgs_obs
+
+
+@contextlib.contextmanager
+def _fake_modules(fakes: dict):
+    """Put fake modules in sys.modules for the block, then restore those entries only. (patch.dict restores
+    the whole of sys.modules, so it also drops every module imported inside the block, such as those pandas
+    imports when it first writes a parquet file; importing those again later fails.)"""
+    saved = {k: sys.modules.get(k) for k in fakes}
+    sys.modules.update(fakes)
+    try:
+        yield
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
 
 
 class TestHydroPipelineIO(unittest.TestCase):
@@ -86,7 +104,7 @@ class TestHydroPipelineIO(unittest.TestCase):
 
         mock_waterdata.get_continuous.return_value = (example_api_df, {"mock_meta": "info"})
 
-        with patch.dict(sys.modules, {
+        with _fake_modules({
             "dataretrieval": MagicMock(waterdata=mock_waterdata),
             "dataretrieval.waterdata": mock_waterdata
         }):
@@ -122,7 +140,7 @@ class TestHydroPipelineIO(unittest.TestCase):
 
         mock_waterdata.get_continuous.side_effect = get_continuous_side_effect
 
-        with patch.dict(sys.modules, {
+        with _fake_modules({
             "dataretrieval": MagicMock(waterdata=mock_waterdata),
             "dataretrieval.waterdata": mock_waterdata
         }):
@@ -150,7 +168,7 @@ class TestHydroPipelineIO(unittest.TestCase):
 
         mock_waterdata.get_continuous.return_value = (mock_obs_df, None)
 
-        with patch.dict(sys.modules, {
+        with _fake_modules({
             "dataretrieval": MagicMock(waterdata=mock_waterdata),
             "dataretrieval.waterdata": mock_waterdata
         }):

@@ -20,3 +20,6 @@ tests/experimental/test_event_merging.py
 
 # built model executable (scripts/validation/sacsma/build_model.py)
 scripts/validation/sacsma/bin/
+
+# Per-machine settings of the containers (docker/compose.yaml)
+docker/.env

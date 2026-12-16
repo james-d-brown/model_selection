@@ -69,6 +69,8 @@ The experimental high-flow event pathway (docs/methods.md, Appendix E: Experimen
 
 Each result's JSON output begins with `review_required` and `review_flags`, which list every condition that needs a person's review, such as a step with few samples per dimension; flags are also logged as warnings and never change the selection. The output then records, for every selection step, the winning formulation, its statistic and the effect size its acceptance used, its p-value and the assumption diagnostics.
 
+Runs over many basins are defined by a run file (YAML): the basins, their model outputs, the period, the censoring settings and any configuration field. `python -m model_selection.batch RUN_FILE --root ROOT` runs every basin under every setting in parallel, resumes after a stop, keeps the USGS record in a cache, and writes a summary across basins, those requiring review first. The run file's format is described in `model_selection/batch.py`, and `pip install -e ".[batch]"` adds the YAML reader. The same runs, and the validation studies (`validation/`), run in containers from `docker/` (`docker/README.md`).
+
 Event detection on a single series (experimental), for example a USGS record without model output:
 
 ```python
@@ -99,9 +101,12 @@ model_selection/
 │   │   ├── results.py     result types and their JSON form
 │   │   └── orchestration.py   run_basin: the pathways for one basin
 │   ├── visualization/     Plotly figures and HTML writers
+│   ├── batch.py           runs over many basins from a run file
 │   └── experimental/      the high-flow event pathway (high_flow/), event detection (event_detection/: pot/, wasp/,
 │                          consensus events, windows), fpca/, hydrology/ (WASP scale ceiling), visualization/
 ├── tests/                 mirrors the package layout
+├── validation/            the validation studies (Appendix G of docs/methods.md)
+├── docker/                containers for runs over many basins and the validation studies
 ├── docs/methods.md        methods, assumptions and references
 └── LICENSE                Apache License, Version 2.0
 ```

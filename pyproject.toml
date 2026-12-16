@@ -17,8 +17,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest", "dcor"]
+test = ["pytest", "dcor", "pyyaml"]
 docs = ["markdown", "latex2mathml"]
+batch = ["pyyaml"]
 
 [build-system]
 requires = ["setuptools>=77.0"]

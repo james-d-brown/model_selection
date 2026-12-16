@@ -288,13 +288,16 @@ def greedy_forward_selection(
         min_samples_per_dimension: float = 10.0,
         carried_steps: list[SelectionStep] | None = None,
         forced: list[str] | None = None,
+        information_checks: bool = True,
 ) -> SelectionResult:
     """Run one greedy selection trial under `tier` on `sample`. Steps with
     fewer than min_samples_per_dimension samples per dimension (candidate,
     observations and selected set together) are flagged. carried_steps are
     accepted steps of an earlier tier that this trial continues from (after a
     power-only escalation): their formulations start the selection, and the
-    steps start the trajectory.
+    steps start the trajectory. information_checks: run the relationship tests
+    of an accepted winner, recorded for information only; False skips them,
+    with the round's draws unchanged (their streams are still split off).
 
     forced: for the validation harness only (scripts/validation/run_part1,
     a selection fixed by a known-answer construction). Each round's winner is
@@ -610,7 +613,10 @@ def greedy_forward_selection(
         # (Bonferroni), and a departure in any of them escalates, so a
         # spurious escalation has probability at most alpha.
         step = trajectory[-1]
-        if accepted:
+        if accepted and not information_checks:
+            check_jobs("relationship", [winner])      # their streams, so that later draws are unchanged
+            step.adequacy = record(removal, "decision")
+        elif accepted:
             with timed(f"{tier.name} round {round_no}: power tests of the winner (information only)"):
                 informative = run_checks("relationship")
             for check, outcome in informative:

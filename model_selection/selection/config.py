@@ -94,6 +94,11 @@ class SelectionConfig:
         in selection order, given the other formulations still selected, and
         remove it at once if it adds no information (docs/methods.md,
         Backward pass). At most one test per selected formulation.
+    information_checks : run the relationship tests of a round's accepted
+        winner, which are recorded for information only (the tier has already
+        detected the contribution, and they lead to no escalation). False skips
+        them, with every other test and its draws unchanged: for runs that do
+        not report them, such as the known-answer tests (Appendix G).
     equivalence_checks : after selection, compare each selected formulation
         with every formulation not selected, given the other selected
         formulations, and report the class of every formulation: distinct,
@@ -141,6 +146,7 @@ class SelectionConfig:
     nonlinear_max_n: int = field(default_factory=lambda: DEFAULT_NONLINEAR_MAX_N)
     backward_pass: bool = True
     equivalence_checks: bool = True
+    information_checks: bool = True
     min_samples_per_dimension: float = 10.0
     nonlinear_rank: int | None = 2000
     n_jobs: int | None = None

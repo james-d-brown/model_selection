@@ -1,0 +1,47 @@
+# Pipeline runs and validation studies in containers. Run from this folder (docker/), with .env set for
+# this machine (copy .env.example). Every service starts only when named. See README.md here.
+#   docker compose build pipeline setup            both images (the other steps share setup's)
+#   docker compose up pipeline                     the run file named by RUN in .env
+#   docker compose run --rm pipeline runs/other.yaml
+#   docker compose up setup                        the small-scale study's steps
+#   docker compose up -d pilot && docker compose logs -f pilot
+#   docker compose run --rm study small_scale_study c11 --first-seed 2 --seeds 1
+name: model-selection
+
+x-common: &common
+  volumes:
+    - ${ROOT:?set ROOT in .env to the folder that holds the data}:/work
+  environment:
+    WORKERS: ${WORKERS:-6}
+  profiles: ["manual"]
+  stop_grace_period: 30s    # docker stop: time for the runner to end its workers before the container is killed
+
+x-validation: &validation
+  <<: *common
+  image: model-selection-validation
+  build:
+    context: ..
+    dockerfile: docker/validation.Dockerfile
+
+services:
+  pipeline:
+    <<: *common
+    image: model-selection-pipeline
+    build:
+      context: ..
+      dockerfile: docker/pipeline.Dockerfile
+    environment:
+      WORKERS: ${WORKERS:-6}
+      API_USGS_PAT: ${API_USGS_PAT:-}
+    command: ["${RUN:-runs/run.yaml}"]
+  setup:
+    <<: *validation
+    command: ["small_scale_study", "setup", "--workers", "${WORKERS:-6}"]
+  pilot:
+    <<: *validation
+    command: ["small_scale_study", "pilot", "--workers", "${WORKERS:-6}"]
+  summary:
+    <<: *validation
+    command: ["small_scale_study", "summary"]
+  study:                    # any study step with its own options
+    <<: *validation

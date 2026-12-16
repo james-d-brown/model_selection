@@ -100,15 +100,18 @@ def load_basin(
         end_date: str,
         resample_rule: str = "nearest",
         api_token_env_var: str = "API_USGS_PAT",
+        usgs_cache_dir: str | None = None,
 ) -> BasinData:
     """Load every formulation for `gage` from basin_dir, pull USGS observations
     for [start_date, end_date], convert them to the simulation units and
     align everything on one regular grid, keeping missing values as NaN.
+    usgs_cache_dir: keep and reuse the USGS record there (io.usgs).
     """
     formulations, sim_unit = load_basin_parquets(basin_dir, gage)
     sim_df = align_formulations(formulations)
 
-    obs_raw = pull_usgs_obs(gage, start_date, end_date, api_token_env_var=api_token_env_var)
+    obs_raw = pull_usgs_obs(gage, start_date, end_date, api_token_env_var=api_token_env_var,
+                            cache_dir=usgs_cache_dir)
     obs_converted = convert_streamflow_units(obs_raw, from_unit="cfs", to_unit=sim_unit)
     obs_aligned = align_obs_to_sim(obs_converted, sim_df.index, resample_rule=resample_rule)
 

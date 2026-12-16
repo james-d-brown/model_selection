@@ -66,6 +66,7 @@ def run_tiered_selection(
         max_selected: int | None = None,
         rng: np.random.Generator | None = None,
         min_samples_per_dimension: float = 10.0,
+        information_checks: bool = True,
 ) -> TieredSelectionResult:
     """Try each tier in order and commit to the first trial that is not
     tier_rejected. Raises RuntimeError if every tier rejects (the last tier
@@ -78,7 +79,8 @@ def run_tiered_selection(
     for i, tier in enumerate(tiers):
         result = greedy_forward_selection(tier.sample or sample, tier, n_permutations=n_permutations,
                                           alpha=alpha, max_selected=max_selected, rng=rng,
-                                          min_samples_per_dimension=min_samples_per_dimension, carried_steps=carried)
+                                          min_samples_per_dimension=min_samples_per_dimension, carried_steps=carried,
+                                          information_checks=information_checks)
         if carried and not result.unconditional_association:
             result.unconditional_association = unconditional  # round 1 was tested by the tier it was made in
         unconditional = result.unconditional_association

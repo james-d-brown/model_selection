@@ -76,7 +76,8 @@ def run_selection_stage(
         tiers = build_cascade(selection, adequacy, multivariate, tier_samples, plot_factory, events=events)
         logger.info(f"[*] Tiered (linear -> nonlinear -> CMI) forward selection ({label})")
         tiered = run_tiered_selection(sample, tiers, selection.resolved_n_permutations, selection.alpha, rng=rng,
-                                      min_samples_per_dimension=selection.min_samples_per_dimension)
+                                      min_samples_per_dimension=selection.min_samples_per_dimension,
+                                      information_checks=selection.information_checks)
         logger.info(f"[+] Completed tiered selection ({label}): committed tier {tiered.committed_tier}")
         committed = next(t for t in tiers if t.name == tiered.committed_tier)
         _assign_outcomes(tiered.selection, selection)
@@ -91,7 +92,8 @@ def run_selection_stage(
     tier.sample = (tier_samples or {}).get(tier.name)
     logger.info(f"[*] Greedy forward selection ({label}, tier {tier.name})")
     result = greedy_forward_selection(tier.sample or sample, tier, selection.resolved_n_permutations, selection.alpha,
-                                      rng=rng, min_samples_per_dimension=selection.min_samples_per_dimension)
+                                      rng=rng, min_samples_per_dimension=selection.min_samples_per_dimension,
+                                      information_checks=selection.information_checks)
     _assign_outcomes(result, selection)
     _shrink(result, tier.sample or sample, tier, selection, rng)
     _compare_alternatives(result, tier.sample or sample, tier, selection, rng)
