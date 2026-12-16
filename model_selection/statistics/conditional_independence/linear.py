@@ -83,15 +83,26 @@ class _LeastSquares:
 def censored_mean_columns(candidate, obs, conditioning) -> np.ndarray | None:
     """The fit-then-censor means given the conditioning set, by least
     squares, of whichever of the candidate and the observations are censored
-    (those carrying a censoring record), as columns; None when neither is."""
-    from model_selection.preprocessing.censoring import censoring_record
+    (those carrying a censoring record), as columns; None when neither is.
+    The location and scale are fitted on the conditioning set and on the
+    calendar day's harmonics 1..K recorded with the series
+    (preprocessing.censoring.seasonal_record): a censored mean depends on the
+    series' seasonal spread, which the selected formulations do not carry
+    linearly (docs/methods.md, Censored series). Columns the conditioning set
+    already holds add nothing: the least-squares basis is taken to numerical
+    rank."""
+    from model_selection.preprocessing.censoring import censoring_record, seasonal_record
     from model_selection.statistics.regression.censored import censored_mean
     n = as2d(obs).shape[0]
     cols = []
     for X in (candidate, obs):
         record = censoring_record(X)
         if record is not None:
-            cols.append(censored_mean(record[0], record[1], _LeastSquares(conditioning, n)))
+            H = seasonal_record(X)
+            design = conditioning if H is None or np.size(H) == 0 else (
+                H if conditioning is None or np.asarray(conditioning).size == 0 else
+                np.column_stack([as2d(conditioning), as2d(H)]))
+            cols.append(censored_mean(record[0], record[1], _LeastSquares(design, n)))
     return None if not cols else np.column_stack(cols)
 
 

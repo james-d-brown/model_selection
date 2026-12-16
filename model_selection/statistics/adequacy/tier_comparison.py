@@ -151,11 +151,12 @@ def size_margin(acceptance: AcceptanceNull) -> tuple[float, float]:
 def _subsample(values, idx):
     """values at rows idx; a censored series is censored again from its
     uncensored rows, so that the subsample carries its record."""
-    from model_selection.preprocessing.censoring import censor_and_record, censoring_record
+    from model_selection.preprocessing.censoring import censor_and_record, censoring_record, seasonal_record
     record = censoring_record(values)
     if record is None:
         return np.asarray(values)[idx]
-    return censor_and_record(np.asarray(record[0])[idx], record[1])
+    seasonal = seasonal_record(values)
+    return censor_and_record(np.asarray(record[0])[idx], record[1], None if seasonal is None else seasonal[idx])
 
 
 def nonlinear_tier_mean(values: np.ndarray, regression) -> np.ndarray:

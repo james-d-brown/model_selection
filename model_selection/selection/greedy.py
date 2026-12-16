@@ -287,13 +287,23 @@ def greedy_forward_selection(
         rng: np.random.Generator | None = None,
         min_samples_per_dimension: float = 10.0,
         carried_steps: list[SelectionStep] | None = None,
+        forced: list[str] | None = None,
 ) -> SelectionResult:
     """Run one greedy selection trial under `tier` on `sample`. Steps with
     fewer than min_samples_per_dimension samples per dimension (candidate,
     observations and selected set together) are flagged. carried_steps are
     accepted steps of an earlier tier that this trial continues from (after a
     power-only escalation): their formulations start the selection, and the
-    steps start the trajectory."""
+    steps start the trajectory.
+
+    forced: for the validation harness only (scripts/validation/run_part1,
+    a selection fixed by a known-answer construction). Each round's winner is
+    chosen among these formulations by the round's own rule (the largest
+    effect among the significant ones, among all of them when none is), and
+    is selected whatever the round decides; once all are selected, one more
+    round runs as usual and nothing more is selected. When every round of an
+    unforced trial would pick and accept these formulations, the trial is
+    identical, draw for draw (scripts/validation/check_stage_identity)."""
     rng = rng or np.random.default_rng()
     candidates, obs = sample.candidates, sample.obs
     n = len(obs)
@@ -392,6 +402,9 @@ def greedy_forward_selection(
         # significant ones when there are any. Round 1 computes every
         # candidate's, for the report of each formulation on its own.
         ranked = result.names if (round_no == 1 or not significant) else significant
+        pending = [nm for nm in (forced or []) if nm in result.names]
+        if pending and not any(nm in significant for nm in pending):
+            ranked = list(ranked) + [nm for nm in pending if nm not in ranked]
 
         def effect_of(nm):
             k = result.index(nm)
@@ -407,7 +420,10 @@ def greedy_forward_selection(
                 effects = dict(zip(ranked, parallel_map(effect_of, ranked)))
         if round_no == 1:
             unconditional_effect = {nm: float(e[0]) for nm, e in effects.items()}
-        winner = max(significant or result.names, key=lambda nm: (effects[nm][0], nm))
+        pool = significant or result.names
+        if pending:
+            pool = [nm for nm in pool if nm in pending] or pending
+        winner = max(pool, key=lambda nm: (effects[nm][0], nm))
         w = result.index(winner)
         winner_values = candidates[winner]
         # The acceptance test of the winner, as the linear tier's validity test needs it: the null of the maximum
@@ -498,6 +514,9 @@ def greedy_forward_selection(
         effect, effect_null_mean = effects[winner]
         accepted, p_value, bias_corrected = gate(
             float(result.observed[w]), null_column, null_max, test_level, tier.effect_size_floor, effect=effect)
+        decided = accepted
+        if forced is not None:
+            accepted = bool(pending)        # forced members are selected; after them, nothing more
         # Removal checks: can the selected formulations be removed by the tier? The
         # comparison with the nonlinear tier protects the acceptance against a false
         # selection, which only an acceptance can make, so it runs only when the winner
@@ -510,7 +529,7 @@ def greedy_forward_selection(
                 "starts a new trial from an empty selection." if not outcome.tier_adequate else
                 f" The {tier.name} tier can be used for this round."))
         for check, outcome in removal:
-            if not outcome.tier_adequate:
+            if not outcome.tier_adequate and not pending:
                 stopped_reason = (f"tier rejected at round {round_no}: the check for "
                                   f"{check.name} rejects for '{winner}' ({outcome.decision_reason})")
                 logger.info(f"[!] {stopped_reason}; trial discarded, escalation required.")
@@ -564,6 +583,8 @@ def greedy_forward_selection(
             thinning=thinning,
             level=test_level,
         ))
+        if forced is not None:
+            trajectory[-1].diagnostics["forced"] = {"forced": bool(pending), "accepted_by_test": bool(decided)}
         if sample.clusters is not None:
             # Do the terms of the statistic stay correlated across clusters treated as independent? The terms are
             # the products of the winner's and the observations' least-squares residuals on the conditioning set
@@ -678,6 +699,8 @@ def greedy_forward_selection(
                 # Significant, but the point estimate of its size is below the floor.
                 stopped_reason += (f". The contribution is statistically significant (p={p_value:.4g}), but its "
                                    "estimated size is below the effect-size floor")
+            if forced is not None and decided:
+                stopped_reason = f"the fixed selection is complete ('{winner}' would have been accepted)"
             break
         selected.append(winner)
         remaining.remove(winner)

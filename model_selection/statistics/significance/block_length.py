@@ -398,18 +398,38 @@ def trace_autocovariance(P: np.ndarray, grid_index: np.ndarray, length: int) -> 
         return np.where(count > 0, total / count, 0.0) * (1.0 - k / length)
 
 
-def trace_autocovariance_features(F: np.ndarray, grid_index: np.ndarray, length: int,
+class KroneckerTerms:
+    """The centred per-sample vectors u_i = e_C,i (x) e_O,i as rows of a matrix F (n, r_c r_o), column
+    j = c r_o + o, without forming F: columns(j0, j1) gives F's columns j0..j1 - 1, each centred at its
+    mean. F has n r_c r_o entries, which for a joint candidate of several formulations can exceed memory
+    (many gigabytes); its columns are formed a chunk at a time, with the same values as F's."""
+
+    def __init__(self, E_c: np.ndarray, E_o: np.ndarray):
+        self.E_c, self.E_o = np.asarray(E_c), np.asarray(E_o)
+        self.n = self.E_c.shape[0]
+        self.shape = (self.n, self.E_c.shape[1] * self.E_o.shape[1])
+
+    def columns(self, j0: int, j1: int) -> np.ndarray:
+        j = np.arange(j0, j1)
+        r_o = self.E_o.shape[1]
+        X = self.E_c[:, j // r_o] * self.E_o[:, j % r_o]
+        return X - X.sum(axis=0) / self.n
+
+
+def trace_autocovariance_features(F, grid_index: np.ndarray, length: int,
                                   chunk: int = 256) -> np.ndarray:
     """trace_autocovariance from the (centred) per-sample vectors themselves,
     rows of F, instead of their inner products: the same function, computed
     by fast Fourier transforms of the vectors placed on their grid, so that
-    no n x n matrix is formed."""
+    no n x n matrix is formed. F is an array or KroneckerTerms, whose
+    columns are formed a chunk at a time."""
     max_lag = searched_lags(length)
     nfft = 1 << int(np.ceil(np.log2(2 * length)))
     power = np.zeros(nfft // 2 + 1)
+    lazy = isinstance(F, KroneckerTerms)
     for j in range(0, F.shape[1], chunk):
         X = np.zeros((length, min(chunk, F.shape[1] - j)))
-        X[grid_index] = F[:, j:j + chunk]
+        X[grid_index] = F.columns(j, min(j + chunk, F.shape[1])) if lazy else F[:, j:j + chunk]
         power += (np.abs(np.fft.rfft(X, n=nfft, axis=0)) ** 2).sum(axis=1)
     total = np.fft.irfft(power, n=nfft)[:max_lag + 1]
     ind = np.zeros(length)

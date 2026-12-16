@@ -14,7 +14,8 @@ The comparisons run on the final set S, after the backward pass
 (selection.backward). Each selected formulation W is compared with every
 formulation C not in S, including those the backward pass removed, given
 the other members R of S, with the test and acceptance gates of W's tier
-(the tier of its backward test), on that tier's sample, at level alpha:
+(the tier of its backward test), on that tier's sample, at that tier's level
+(alpha times its share; tiers.tier_level):
 
     W adds beyond C:  is W informative about O given R and C?
 
@@ -62,11 +63,21 @@ provides them (Besag and Clifford, 1991): draws stop once the candidate can
 no longer be significant at alpha, which gives the same decision as drawing
 them all.
 
-Limitations: the selected formulation was chosen for its large statistic,
+Validity of a finding that a formulation adds (_guarded_adds). A comparison
+and a member test of a supported set condition on a set that selection did
+not test, so the linear tier's validity test (the linear adjustment test)
+made for the selection's sets does not cover them. Each finding in the
+linear tier that a formulation adds is therefore checked by that test for
+its own conditioning set, as forward selection and the backward pass check
+an acceptance; a departure moves the test to the next more general tier.
+Only such findings are checked: the adjustment test bounds a bias that can
+make a formulation appear to add, and a finding that it does not add rests
+on a non-rejection, whose error rate is not controlled. The other tiers
+have no validity test that depends on the conditioning set.
+
+Limitation: the selected formulation was chosen for its large statistic,
 which biases the test of W beyond C towards finding that W adds
-(post-selection inference; Berk et al., 2013); and the tier's adequacy
-checks were made for the selection's conditioning sets, not for the sets
-with C in place of W.
+(post-selection inference; Berk et al., 2013).
 
 See docs/methods.md, Interchangeable formulations.
 """
@@ -133,6 +144,47 @@ def _adds(tier: Tier, name: str, values, obs, z, n_permutations, rng, time_posit
 
 TierContexts = dict[str, tuple[Tier, SelectionSample]]
 """Each tier of a cascade, by name, with the sample its tests use."""
+
+
+def _guarded_adds(ctx, context_of, order: list[str], name: str, given: list[str], n_permutations: int,
+                  rng: np.random.Generator, alpha: float) -> dict:
+    """Whether formulation `name` adds information given the formulations
+    `given` (module docstring, Validity of a finding that a formulation
+    adds): the tier's acceptance test and, when it finds that the formulation
+    adds, the tier's validity tests (its "removal" adequacy checks; in the
+    linear tier, the linear adjustment test) for this conditioning set, run as
+    the backward pass runs them (backward._validity_departure). A departure moves
+    the test to the next tier in `order`; with none left, the formulation is
+    not found to add, and the reason is recorded. Returns _adds' record with
+    "tier", "validity" (the validity tests' records) and
+    "not_tested_reason"."""
+    from model_selection.selection.backward import _needs_acceptance, _validity_departure
+    from model_selection.statistics.adequacy.tier_comparison import AcceptanceNull
+    check_rng = rng.spawn(1)[0]     # spawning leaves rng's own draws, and so the test, unchanged
+    validity, reason = [], None
+    while True:
+        checked = ctx.z(given) is not None and any(c.stage == "removal" for c in ctx.tier.adequacy_checks)
+        needs = checked and _needs_acceptance(ctx)
+        # The test as before; its draws are kept only for a validity test that needs them.
+        out = ctx.adds(name, ctx.candidates[name], ctx.z_test(given), n_permutations, rng, alpha,
+                       **({"keep_null": True} if needs else {}))
+        null, width = out.pop("null_draws", None), out.pop("width_draws", None)
+        if not (checked and out["adds"]):
+            break
+        acceptance = AcceptanceNull(null=null, width=width, level=ctx.level(alpha), tolerance=alpha,
+                                    effect_size_floor=ctx.tier.effect_size_floor) if needs else None
+        checks = _validity_departure(ctx, name, given, check_rng, acceptance)
+        validity.extend(checks)
+        if all(c["adequate"] for c in checks):
+            break
+        nxt = order.index(ctx.tier.name) + 1 if ctx.tier.name in order else len(order)
+        if nxt >= len(order):
+            reason = (f"the {ctx.tier.name} tier's validity test departs for this conditioning set, and no more "
+                      "general tier is available")
+            out["adds"] = False
+            break
+        ctx = context_of(order[nxt])
+    return dict(out, tier=ctx.tier.name, validity=validity, not_tested_reason=reason)
 
 
 class _Context:
@@ -206,6 +258,7 @@ def information_equivalence(
     tiers: every tier of a cascade with its sample; W is then compared with
     the tier of its last test, otherwise with `tier` on `sample`."""
     context_of, _ = _contexts(sample, tier, tiers)
+    order = list(tiers or {})
     final = list(selection.selected)
     tier_of = _final_tiers(selection)
     # Every comparison is independent of the others: all of them, for every
@@ -221,14 +274,12 @@ def information_equivalence(
         if not others:
             continue
         members.append((w, ctx, rest, others))
-        z_rest = ctx.z(rest)
-        jobs += [(ctx, w, z_rest, c, sub) for c, sub in zip(others, stream.spawn(len(others)))]
+        jobs += [(ctx, w, rest, c, sub) for c, sub in zip(others, stream.spawn(len(others)))]
 
     def compare(job):
-        ctx, w, z_rest, c, sub = job
-        c_conditioning = as2d(ctx.sample.conditioning_series[c])
-        z_with_c = c_conditioning if z_rest is None else np.hstack([z_rest, c_conditioning])
-        reverse = ctx.adds(w, ctx.candidates[w], z_with_c, n_permutations, sub, alpha)
+        ctx, w, rest, c, sub = job
+        # Given the other selected formulations and C (the covariates, then R, then C, as before).
+        reverse = _guarded_adds(ctx, context_of, order, w, rest + [c], n_permutations, sub, alpha)
         return {"candidate": c, "relation": _relation(reverse), "selected_adds_beyond_candidate": reverse}
 
     with timing.timed(f"comparisons of {len(members)} selected formulations with {len(jobs)} pairs in all"):
@@ -279,6 +330,7 @@ def equally_supported_sets(
             if c["relation"] == "not_distinguished":
                 options[i].append(c["candidate"])
     context_of, rank = _contexts(sample, tier, tiers)
+    order = list(tiers or {})
     backward_of = {r["formulation"]: r for r in selection.backward}
     seen, combos = set(), []
     for combo in itertools.product(*options):
@@ -311,8 +363,8 @@ def equally_supported_sets(
                 if m == c:
                     continue
                 ctx = context_of(tier_of.get(selected[slot]))
-                member_tests[m] = ctx.adds(m, ctx.candidates[m], ctx.z_test([o for o in members if o != m]),
-                                           n_permutations, stream, alpha)
+                member_tests[m] = _guarded_adds(ctx, context_of, order, m, [o for o in members if o != m],
+                                                n_permutations, stream, alpha)
         else:
             if missing:
                 general = max((tier_of.get(selected[i]) for i in missing_slots), key=rank)
@@ -321,8 +373,8 @@ def equally_supported_sets(
                                   n_permutations, stream, alpha)
             for slot, m in enumerate(members):
                 ctx = context_of(tier_of.get(selected[slot]))
-                member_tests[m] = ctx.adds(m, ctx.candidates[m], ctx.z_test([o for o in members if o != m]),
-                                           n_permutations, stream, alpha)
+                member_tests[m] = _guarded_adds(ctx, context_of, order, m, [o for o in members if o != m],
+                                                n_permutations, stream, alpha)
         supported = (beyond is None or not beyond["adds"]) and all(t["adds"] for t in member_tests.values())
         return {"set": members, "selected": not missing, "supported": bool(supported),
                 "selected_adds_beyond_set": beyond, "members": member_tests}

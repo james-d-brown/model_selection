@@ -8,7 +8,12 @@ METHODS = ROOT / "docs" / "methods.md"
 
 
 def _headings() -> set[str]:
-    return {m.group(1).strip() for m in re.finditer(r"^#{2,4} (.+)$", METHODS.read_text(encoding="utf-8"), re.M)}
+    """Section titles as references name them: without the heading's number (4.4, G.5.1) or italics."""
+    titles = set()
+    for m in re.finditer(r"^#{2,6} (.+)$", METHODS.read_text(encoding="utf-8"), re.M):
+        title = m.group(1).strip().strip("*").strip()
+        titles.add(re.sub(r"^(?:[A-Z]|\d+)(?:\.\d+)*\s+(?=\S)", "", title) if re.match(r"^(?:[A-Z]\.|\d)", title) else title)
+    return titles
 
 
 def _references() -> list[tuple[str, str]]:
@@ -42,7 +47,7 @@ def _anchors() -> set[str]:
     for line in METHODS.read_text(encoding="utf-8").split("\n"):
         if line.startswith("```"):
             in_code = not in_code
-        m = None if in_code else re.match(r"^#{1,4} (.+)$", line)
+        m = None if in_code else re.match(r"^#{1,6} (.+)$", line)
         if m:
             base = re.sub(r"[^\w\- ]", "", m.group(1).strip().lower()).replace(" ", "-")
             k = seen.get(base, 0)

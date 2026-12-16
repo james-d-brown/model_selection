@@ -73,16 +73,17 @@ def _spaced_subsample(sample: SelectionSample, max_n: int, rng: np.random.Genera
     return sample.subset(idx, positions, step), natural_n
 
 
-def _censored_series(basin: BasinData, rows: np.ndarray, censoring: Censoring):
+def _censored_series(basin: BasinData, rows: np.ndarray, censoring: Censoring, seasonal=None):
     """(censored candidates, censored observations, CensoredSeries): each
     series as transformed for the pooled pathway at the complete rows,
-    censored at its own quantile over those rows."""
+    censored at its own quantile over those rows, and recorded with the
+    seasonal harmonics `seasonal` (rows aligned; None for none)."""
     uncensored = {name: prepare_series(series.values.astype(float))[rows]
                   for name, series in basin.formulations.items()}
     obs_uncensored = prepare_series(basin.obs.values.astype(float))[rows]
     thresholds = {name: censoring.threshold(v) for name, v in uncensored.items()}
     obs_threshold = censoring.threshold(obs_uncensored)
-    censored = CensoredSeries(uncensored, thresholds, obs_threshold, obs_uncensored)
+    censored = CensoredSeries(uncensored, thresholds, obs_threshold, obs_uncensored, seasonal)
     return censored.censored_candidates(), censored.censored_obs(), censored
 
 
@@ -192,7 +193,11 @@ def run_pooled_analysis(
         # The candidate and the observations are censored; the selected
         # formulations enter the conditioning set uncensored, as prepared above,
         # with the seasonal phase (docs/methods.md, Censoring at high flow).
-        censored_candidates, censored_obs, censored = _censored_series(basin, rows, censoring)
+        # The linear tier fits the censored series' location and scale on the harmonics 1..K too
+        # (docs/methods.md, Censored series).
+        device_harmonics = harmonics(calendar_day(basin.obs.index[rows]), 1, n_harmonics) if phase is not None \
+            else None
+        censored_candidates, censored_obs, censored = _censored_series(basin, rows, censoring, device_harmonics)
         sample = SelectionSample(censored_candidates, censored_obs, rows, min_temporal_lag, grid_step=1,
                                  covariates=phase, covariate_label=covariate_label, period_starts=period_starts,
                                  seasonal_harmonics=seasonal_harmonics,

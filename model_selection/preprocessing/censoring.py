@@ -17,11 +17,12 @@ Censoring : the configuration, one quantile, by default the one the
 CensoredSeries : what a censored sample carries besides the censored
     values: each series' uncensored values and its threshold, so that a
     subsample of the rows can be censored again, with its records.
-censor_and_record, censoring_record : a censored array is recorded with its
-    uncensored values and threshold, so that the nonlinear tier can estimate
-    its conditional means by fitting the uncensored values and then applying
-    the censoring (statistics.regression.censored). The record is kept while
-    the array exists and is looked up by the array itself.
+censor_and_record, censoring_record, seasonal_record : a censored array is
+    recorded with its uncensored values and threshold, so that the tiers can
+    estimate its conditional means by fitting the uncensored values and then
+    applying the censoring (statistics.regression.censored), and with the
+    calendar day's harmonics on which the linear tier fits them. The record is
+    kept while the array exists and is looked up by the array itself.
 """
 from __future__ import annotations
 
@@ -79,9 +80,11 @@ _RECORDS: dict[int, tuple] = {}
 _RECORDS_LOCK = threading.Lock()
 
 
-def censor_and_record(uncensored: np.ndarray, threshold: float) -> np.ndarray:
+def censor_and_record(uncensored: np.ndarray, threshold: float, seasonal: np.ndarray | None = None) -> np.ndarray:
     """The values censored at the threshold (Censoring.apply), recorded with
-    their uncensored values and the threshold."""
+    their uncensored values and the threshold, and with the seasonal
+    harmonics on which the linear tier's censored means are fitted
+    (seasonal_record; None for none)."""
     uncensored = np.asarray(uncensored, dtype=float)
     censored = Censoring.apply(uncensored, threshold)
     key = id(censored)
@@ -93,7 +96,8 @@ def censor_and_record(uncensored: np.ndarray, threshold: float) -> np.ndarray:
                 del _RECORDS[key]
 
     with _RECORDS_LOCK:
-        _RECORDS[key] = (weakref.ref(censored, _forget), uncensored, float(threshold))
+        _RECORDS[key] = (weakref.ref(censored, _forget), uncensored, float(threshold),
+                         None if seasonal is None else np.asarray(seasonal, dtype=float))
     return censored
 
 
@@ -107,6 +111,19 @@ def censoring_record(values) -> tuple[np.ndarray, float] | None:
     return entry[1], entry[2]
 
 
+def seasonal_record(values) -> np.ndarray | None:
+    """The seasonal harmonics recorded with a censored array (the calendar
+    day's harmonics 1..K, rows aligned), or None for none or for an array
+    without a record. The linear tier fits the censored series' location and
+    scale on them as well as on its conditioning set
+    (conditional_independence.linear.censored_mean_columns)."""
+    with _RECORDS_LOCK:
+        entry = _RECORDS.get(id(values))
+    if entry is None or entry[0]() is not values:
+        return None
+    return entry[3]
+
+
 @dataclass(frozen=True)
 class CensoredSeries:
     """The uncensored values and the censoring threshold of each censored
@@ -116,11 +133,15 @@ class CensoredSeries:
     thresholds: dict[str, float]
     obs_threshold: float
     obs_uncensored: np.ndarray | None = None
+    seasonal: np.ndarray | None = None
+    """The calendar day's harmonics 1..K at the sample's rows, recorded with
+    every censored series (seasonal_record); None when the tests do not
+    condition on the time of year."""
 
     def censor(self, name: str, values: np.ndarray) -> np.ndarray:
         """Uncensored `values` of candidate `name` censored at that
         candidate's threshold, and recorded (censor_and_record)."""
-        return censor_and_record(values, self.thresholds[name])
+        return censor_and_record(values, self.thresholds[name], self.seasonal)
 
     def censored_candidates(self) -> dict[str, np.ndarray]:
         """Every candidate censored at its threshold, and recorded."""
@@ -130,13 +151,14 @@ class CensoredSeries:
         """The observations censored at their threshold, and recorded."""
         if self.obs_uncensored is None:
             raise ValueError("the observations' uncensored values are not available")
-        return censor_and_record(self.obs_uncensored, self.obs_threshold)
+        return censor_and_record(self.obs_uncensored, self.obs_threshold, self.seasonal)
 
     def subset(self, idx: np.ndarray) -> "CensoredSeries":
         """The same series at rows idx; the thresholds stay those of the
         whole record."""
         return CensoredSeries({k: v[idx] for k, v in self.uncensored.items()}, dict(self.thresholds),
-                              self.obs_threshold, None if self.obs_uncensored is None else self.obs_uncensored[idx])
+                              self.obs_threshold, None if self.obs_uncensored is None else self.obs_uncensored[idx],
+                              None if self.seasonal is None else self.seasonal[idx])
 
     def shares_at_threshold(self, censored: dict[str, np.ndarray], obs: np.ndarray) -> dict[str, float]:
         """Share of each censored series (and of the observations, key

@@ -154,4 +154,9 @@ def test_the_comparisons_use_the_tier_of_the_backward_test(monkeypatch):
     calls.clear()
     records = eq.information_equivalence(sel, sample, t2, 99, 0.05, np.random.default_rng(2), contexts)
     assert {r["selected"]: r["tier"] for r in records} == {"a": "t2", "b": "t1"}
-    assert sorted(c[0] for c in calls) == ["a", "a", "b", "b"]          # each against c and x, one direction
+    # Each against c and x, one direction. b's comparisons start in t1, whose validity test (departing here
+    # for every set) is run for each finding that b adds, so each moves to t2 (equivalence._guarded_adds).
+    assert sorted((c[0], c[1]) for c in calls) == [("a", "t2"), ("a", "t2"), ("b", "t1"), ("b", "t1"),
+                                                   ("b", "t2"), ("b", "t2")]
+    b = next(r for r in records if r["selected"] == "b")
+    assert all(c["selected_adds_beyond_candidate"]["tier"] == "t2" for c in b["comparisons"])

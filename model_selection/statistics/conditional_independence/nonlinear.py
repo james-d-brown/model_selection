@@ -393,11 +393,21 @@ class NonlinearResidualTest(ConditionalIndependenceTest):
         from model_selection.parallel import batches, in_parallel_region, parallel_map, workers
         fitted = dict(zip(names, parallel_map(lambda nm: self._residuals(candidates[nm], regression), names)))
 
+        from model_selection.statistics.significance.block_length import KroneckerTerms
+
         def feature_terms(E_c):
-            """(sum of the u_i, centred u_i as rows, normaliser)."""
-            F = (E_c[:, :, None] * E_o[:, None, :]).reshape(n, -1)
-            total = F.sum(axis=0)
-            return total, F - total / n, float(np.linalg.norm(E_c.T @ E_c)) * norm_o
+            """(sum of the u_i, centred u_i as rows, normaliser). The rows are an array when they fit
+            within FEATURE_TERMS_BYTES; otherwise KroneckerTerms, whose columns are formed a chunk at a
+            time (a joint candidate of several formulations can have thousands of residual coordinates,
+            and the n x (r_c r_o) matrix many gigabytes). The two forms are the same quantities; their
+            sums are accumulated in a different order."""
+            denom = float(np.linalg.norm(E_c.T @ E_c)) * norm_o
+            if n * E_c.shape[1] * E_o.shape[1] * 8 <= FEATURE_TERMS_BYTES:
+                F = (E_c[:, :, None] * E_o[:, None, :]).reshape(n, -1)
+                total = F.sum(axis=0)
+                return total, F - total / n, denom
+            K = KroneckerTerms(E_c, E_o)
+            return (E_c.T @ E_o).ravel(), K, denom
 
         def centred_products(E_c):
             """Inner products of the per-sample terms of the statistic (the
@@ -474,7 +484,13 @@ class NonlinearResidualTest(ConditionalIndependenceTest):
                 weights = weights_from_draws(plan, draws)
                 rows = np.zeros((stop - start, len(names)))
                 for j, (T, denom) in terms.items():
-                    if denom > 0 and features:
+                    if denom > 0 and features and isinstance(T, KroneckerTerms):
+                        acc = np.zeros(stop - start)
+                        for c0 in range(0, T.shape[1], KRONECKER_CHUNK):
+                            acc += np.sum((weights @ T.columns(c0, min(c0 + KRONECKER_CHUNK, T.shape[1]))) ** 2,
+                                          axis=1)
+                        rows[:, j] = acc / denom
+                    elif denom > 0 and features:
                         rows[:, j] = np.sum((weights @ T) ** 2, axis=1) / denom
                     elif denom > 0:
                         rows[:, j] = np.einsum("bi,bi->b", weights @ T, weights) / denom
@@ -510,6 +526,12 @@ def _own_residuals(X: np.ndarray, conditional_mean: np.ndarray) -> np.ndarray:
     sd = x.std()
     return ((x - conditional_mean) / (sd if sd > 0 else 1.0))[:, None]
 
+
+FEATURE_TERMS_BYTES = 1 << 30
+"""Largest n x (r_c r_o) matrix of the statistic's per-sample terms held whole (1 GiB); larger ones are
+formed a chunk of columns at a time (block_length.KroneckerTerms)."""
+KRONECKER_CHUNK = 256
+"""Columns of the per-sample terms formed at once when they are not held whole."""
 
 MIN_NESTED_BLOCKS = 8
 """Fewest cross-fitting blocks for which the effect size's tuning is nested

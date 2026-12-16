@@ -1,6 +1,10 @@
 """Test-suite settings."""
 import pytest
 
+# Tests of local scripts, which are not under version control: never collected, however pytest is launched
+# (paths are relative to this file).
+collect_ignore = ["scripts", "experimental/test_event_merging.py"]
+
 
 @pytest.fixture(autouse=True)
 def _small_nonlinear_samples(monkeypatch):
