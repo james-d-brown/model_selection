@@ -4,7 +4,7 @@ by how its formulations are built:
 
 - a specialist carries the true version of one routed component of SAC-SMA's flow (surface runoff: surface,
   direct and impervious-area runoff, the truth's "fast" column; interflow, most of the quickflow; or baseflow) with
-  persistent multiplicative error, and takes its other two components from its own degraded rerun of the
+  persistent multiplicative error (with its component's correlogram, validation.persistence), and takes its other two components from its own degraded rerun of the
   model (each specialist from a different rerun, so that their errors are independent except where an
   error is shared on purpose);
 - every other formulation is an exact function of the members (a blend) or a function of them times noise
@@ -35,14 +35,13 @@ SPECIALIST_SD = {"fast": 0.15, "inter": 0.30, "base": 0.20}
 
 def measured_errors(gauge: str) -> dict:
     """The basin's measured model errors (c11/data/model_errors.csv, from scripts/validation/synthetic/model_errors.py): each
-    specialist's error size and e-folding time from its analogue (surface runoff: F1, the rerun whose fast flow
-    the interflow specialist carries; interflow: PT; baseflow: F2T), and the shared error between
-    independent reruns (F1 and F3)."""
+    specialist's error size from its analogue (surface runoff: F1, the rerun whose fast flow the interflow
+    specialist carries; interflow: PT; baseflow: F2T), and the shared error between independent reruns (F1
+    and F3). Only the sizes: each error's persistence is its component's own (validation.persistence)."""
     import os
     path = os.path.join(os.path.dirname(__file__), "data", "model_errors.csv")
     row = pd.read_csv(path, dtype={"gauge": str}).set_index("gauge").loc[gauge]
     return {"sd": {"fast": row.F1_sd, "inter": row.PT_sd, "base": row.F2T_sd},
-            "efold": {"fast": row.F1_efold_days, "inter": row.PT_efold_days, "base": row.F2T_efold_days},
             "shared_sd": row.shared_sd_F1_F3}
 SHARED_SD = 0.2
 """The shared error's log sd in the shared-errors structure (placeholder, as above)."""
@@ -52,8 +51,6 @@ S_i's own error size, from almost identical to as noisy again (construction para
 amounts are not calculable here, so the steps against the floor are tested on the fully synthetic series)."""
 
 
-def _lognormal(rng, n, sd, efold):
-    return np.exp(sd * T.ar1(rng, n, efold) - sd * sd / 2)
 
 
 def _rerun_storm(b, rng):
@@ -62,16 +59,19 @@ def _rerun_storm(b, rng):
     return b.rerun(None, b.forcing.assign(prcp=p))
 
 
-def specialists(b, rng, sd=None, shared_sd=0.0, efold=None):
+def specialists(b, rng, sd=None, shared_sd=0.0):
     """The three specialists and their bare true components with error. Each specialist's degraded parts
-    come from its own rerun. shared_sd > 0 multiplies every specialist's own error by a common persistent
-    lognormal factor (the shared-errors structure)."""
+    come from its own rerun. Each own error has its component's correlogram (validation.persistence) and the
+    analogue's size. shared_sd > 0 multiplies every specialist's own error by a common persistent lognormal
+    factor with total flow's correlogram (the shared-errors structure)."""
+    from validation import persistence as PER
+    per = PER.of(b)
     sd = {**SPECIALIST_SD, **(sd or {})}
     n = len(b.dates)
     tr = b.truth
-    efold = efold or {"fast": b.efold["flow"], "inter": b.efold["inter"], "base": b.efold["base"]}
-    common = _lognormal(rng, n, shared_sd, b.efold["flow"]) if shared_sd > 0 else np.ones(n)
-    err = {c: _lognormal(rng, n, sd[c], efold[c]) * common for c in ("fast", "inter", "base")}
+    common = per.lognormal(rng, "flow", shared_sd) if shared_sd > 0 else np.ones(n)
+    err = {c: (per.lognormal(rng, c, sd[c]) if per.r[c] is not None else np.ones(n)) * common
+           for c in ("fast", "inter", "base")}
     true = {"fast": tr.fast.to_numpy(), "inter": tr.inter.to_numpy(), "base": tr.base.to_numpy()}
     comp = {c: true[c] * err[c] for c in true}
     reruns = {c: _rerun_storm(b, rng) for c in ("fast", "inter", "base")}   # (fast, inter, base) each
@@ -86,33 +86,34 @@ def specialists(b, rng, sd=None, shared_sd=0.0, efold=None):
 
 
 def structure(b, seed, name, years=None, step=0, sizes=None):
-    """(BasinData, answer) of one C11 structure (module docstring). sizes: {"sd", "efold", "shared_sd",
+    """(BasinData, answer) of one C11 structure (module docstring). sizes: {"sd", "shared_sd",
     "drop", "near_copy_sd"} (choose_sizes); by default the basin's measured errors, nothing dropped. A dropped
     specialist (a component that is zero on every day of the record) is left out of the structure."""
     if sizes is None:
         try:
             sizes = {**measured_errors(b.gauge), "drop": []}
         except (FileNotFoundError, KeyError):
-            sizes = {"sd": dict(SPECIALIST_SD), "efold": None, "shared_sd": SHARED_SD, "drop": []}
+            sizes = {"sd": dict(SPECIALIST_SD), "shared_sd": SHARED_SD, "drop": []}
     from model_selection.io.basin import BasinData
     rng = np.random.default_rng(seed)
     n = len(b.dates)
     obs, _ = T.rating_error(b.truth.flow.to_numpy(), b.dates, b.observed, rng)
-    ef = b.efold["flow"]
+    from validation import persistence as PER
+    per = PER.of(b)
     forms, ans = {}, {"members": [], "equivalent": [], "exchangeable": {}, "nulls": []}
     if name == "one_informative":
-        spec, _, deg = specialists(b, rng, sd=sizes["sd"], efold=sizes["efold"])
+        spec, _, deg = specialists(b, rng, sd=sizes["sd"])
         forms["S_i"] = spec["inter"]
         ans["_degraded"] = {"S_i": deg["inter"]}
         ans["members"] = ["S_i"]
     elif name == "fractional":
-        _, comp, _ = specialists(b, rng, sd=sizes["sd"], efold=sizes["efold"])
+        _, comp, _ = specialists(b, rng, sd=sizes["sd"])
         cn = {"fast": "C_s", "inter": "C_i", "base": "C_b"}
         keep_f = [c for c in ("fast", "inter", "base") if c not in sizes.get("drop_fractional", [])]
         forms.update({cn[c]: comp[c] for c in keep_f})
         ans["members"] = [cn[c] for c in keep_f]
     elif name in ("composites", "near_copies", "shared_errors"):
-        spec, _, deg = specialists(b, rng, sd=sizes["sd"], efold=sizes["efold"],
+        spec, _, deg = specialists(b, rng, sd=sizes["sd"],
                                    shared_sd=sizes["shared_sd"] if name == "shared_errors" else 0.0)
         names = {"fast": "S_s", "inter": "S_i", "base": "S_b"}
         keep_c = [c for c in ("fast", "inter", "base") if c not in sizes["drop"]]
@@ -131,7 +132,8 @@ def structure(b, seed, name, years=None, step=0, sizes=None):
             if not sizes.get("near_copy_sd"):
                 raise ValueError("no near-copy sizes: run the study's setup step (structures.choose_sizes)")
             copy_sd = sizes["near_copy_sd"][step]
-            forms["S_i_copy"] = spec["inter"] * _lognormal(rng, n, copy_sd, b.efold["inter"])
+            # the copy's error is an error in a total flow, so it persists as total flow does
+            forms["S_i_copy"] = spec["inter"] * per.lognormal(rng, "flow", copy_sd)
             ans["sources"] = {"S_i_copy": "S_i"}          # the copy adds nothing given the original
             ans["copy_sd"] = copy_sd
     elif name != "all_null":
@@ -139,10 +141,10 @@ def structure(b, seed, name, years=None, step=0, sizes=None):
     # redundant formulations: functions of the members times independent noise
     members = [forms[m] for m in ans["members"]]
     if members:
-        forms["R1"] = T._null(rng, members[0], ef)
+        forms["R1"] = T._null(rng, members[0], per)
         # R2: the members' mean (a noisy ensemble mean) times independent noise, a null given the members
         level2 = sum(members) / len(members)
-        forms["R2"] = T._null(rng, level2, ef)
+        forms["R2"] = T._null(rng, level2, per)
         ans["nulls"] = ["R1", "R2"]
         # the level's median over the whole record, which truth.skewed_noise scales by
         ans["_noise_median"] = {k: float(np.median(g[g > 0])) for k, g in (("R1", members[0]), ("R2", level2))}
@@ -151,7 +153,7 @@ def structure(b, seed, name, years=None, step=0, sizes=None):
         record = (full[-years], full[-1]) if years else (full[0], full[-1])
         n0a, n0b = T.n0_series(b, rng, record), T.n0_series(b, rng, record)
         forms["N0a"], forms["N0b"] = n0a, n0b
-        forms["R1"] = T._null(rng, np.nan_to_num(n0a, nan=0.0), ef)
+        forms["R1"] = T._null(rng, np.nan_to_num(n0a, nan=0.0), per)
         ans["nulls"] = ["N0a", "N0b", "R1"]
     # the record: the last `years` complete water years (the whole record of complete years when None)
     full, _ = T.complete_water_years(b.dates)

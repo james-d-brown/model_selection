@@ -84,7 +84,6 @@ def prepare_basin(task):
         b = Basin(opts["exe"], opts["runs"], opts["daily"], basin)
         sizes, margins = choose_sizes(b, seed=0, years=years)
         clean = {"sd": {k: float(v) for k, v in sizes["sd"].items()},
-                 "efold": {k: float(v) for k, v in sizes["efold"].items()},
                  "shared_sd": float(sizes["shared_sd"]), "drop": list(sizes["drop"]),
                  "drop_fractional": list(sizes["drop_fractional"]),
                  "near_copy_sd": [float(v) for v in sizes.get("near_copy_sd", [])]}

@@ -159,11 +159,12 @@ def ar1(rng, n, efold_days):
     return lfilter([1.0], [1.0, -phi], e)
 
 
-def skewed_noise(rng, n, level, efold_days):
-    """Persistent multiplicative noise of mean 1 whose skewness rises with level: a Gaussian AR(1)
-    through the gamma distribution whose shape falls from 8 at low levels to 1.5 at high levels
-    (hourly_basin._skewed_noise)."""
-    u = norm.cdf(ar1(rng, n, efold_days))
+def skewed_noise(rng, n, level, persistence):
+    """Persistent multiplicative noise of mean 1 whose skewness rises with level: a Gaussian series with
+    total flow's correlogram (validation.persistence; the noise stands for a formulation's error) through
+    the gamma distribution whose shape falls from 8 at low levels to 1.5 at high levels
+    (hourly_basin._skewed_noise). The gamma transform lowers the correlation slightly; it is not corrected."""
+    u = norm.cdf(persistence.gaussian(rng, "flow")[:n])
     rel = level / np.median(level[level > 0]) if np.any(level > 0) else np.ones(n)
     shape = 1.5 + 6.5 / (1.0 + rel)
     return gamma_dist.ppf(np.clip(u, 1e-12, 1 - 1e-12), shape) / shape
@@ -254,8 +255,8 @@ def _storm_precip(b, rng, hours=0, sd=STORM_SCALE_SD, mean=None):
     return out
 
 
-def _null(rng, g, efold):
-    return g * skewed_noise(rng, g.size, g, efold)
+def _null(rng, g, persistence):
+    return g * skewed_noise(rng, g.size, g, persistence)
 
 
 def convex(x):
@@ -264,10 +265,10 @@ def convex(x):
     return x * x / m if m > 0 else x
 
 
-def extra_series(name, forms, rng, efold):
+def extra_series(name, forms, rng, persistence):
     """An optional series (EXTRAS) from the realization's formulations `forms` (roles: F1, F2, P ...)."""
     if name == "NL1":
-        return _null(rng, convex(forms["F1"]), efold)
+        return _null(rng, convex(forms["F1"]), persistence)
     if name == "MEAN":
         return 0.5 * (forms["P"] + forms["F2"])
     raise ValueError(f"unknown extra series {name!r}; known: {sorted(EXTRAS)}")
@@ -422,9 +423,10 @@ def realization(b: Basin, seed: int, n0_record=None, informative="total", extras
     p1 = _storm_precip(b, rng, hours=TIMING_HOURS)
     melt = float(rng.lognormal(0.0, MELT_SD))
     par1 = dict(b.params, mfmax=b.params["mfmax"] * melt, mfmin=b.params["mfmin"] * melt)
+    from validation import persistence as PER
+    per = PER.of(b)
     c, s = ERRORS["F1_base"]
-    e = b.efold[c]
-    base_err = np.exp(s * ar1(rng, n, e) - s ** 2 / 2)
+    base_err = per.lognormal(rng, c, s)
     f1 = b.forcing.assign(prcp=p1)
     fa1, ia1, ba1 = b.rerun(par1, f1)
     F1 = fa1 + ia1 + ba1 * base_err
@@ -432,8 +434,7 @@ def realization(b: Basin, seed: int, n0_record=None, informative="total", extras
     F1E = fa + ia + ba * base_err
     # F2: base component with persistent error.
     c, s = ERRORS["F2"]
-    e = b.efold[c]
-    F2 = b.truth.base.to_numpy() * np.exp(s * ar1(rng, n, e) - s ** 2 / 2)
+    F2 = b.truth.base.to_numpy() * per.lognormal(rng, c, s)
     # F3: slower unit hydrograph, storm-level undercatch; F4: its weekly moving average.
     p3 = _storm_precip(b, rng, sd=UNDERCATCH[1], mean=UNDERCATCH[0])
     fa3, ia3, ba3 = b.rerun(dict(b.params, unit_scale=b.params["unit_scale"] * UH_SLOW), b.forcing.assign(prcp=p3))
@@ -443,27 +444,25 @@ def realization(b: Basin, seed: int, n0_record=None, informative="total", extras
     c, s = ERRORS["P"]
     if p_error is not None:                          # C2's steps: P's error size (ERRORS["P"] by default)
         s = float(p_error)
-    e = b.efold[c]
     inter = b.truth.inter.to_numpy()
-    P = inter * np.exp(s * ar1(rng, n, e) - s ** 2 / 2)
+    P = inter * per.lognormal(rng, c, s)
     if informative == "total":                       # total-flow models carrying the same unique information
         F2 = fa3 + ia3 + F2
         P = fa1 + P + ba1 * base_err
     # Nulls.
     forms = {"F1": F1, "F2": F2, "F3": F3, "F4": F4}
-    efold = b.efold["flow"]
     g = {name: sum(c * forms[f] for f, c in w.items()) for name, w in NULL_WEIGHTS.items()}
-    nulls = {name: _null(rng, g[name], efold) for name in g}
+    nulls = {name: _null(rng, g[name], per) for name in g}
     if n0_record is not None:
         nulls = {"N0": n0_series(b, rng, n0_record), **nulls}
     roles = {"F1": F1, "F2": F2, "P": P}
-    nulls.update({name: extra_series(name, roles, rng, efold) for name in extras})
+    nulls.update({name: extra_series(name, roles, rng, per) for name in extras})
     s_ = lambda v: pd.Series(np.where(np.isnan(v), np.nan, np.clip(v, 0.0, None)), index=b.dates)
     series = {"F1": F1, "F1E": F1E, names["F2"]: F2, "F3": F3, "F4": F4, names["P"]: P, **nulls}
     data = BasinData(gage=f"{b.gauge}_r{seed}", formulations={k: s_(v) for k, v in series.items()},
                      obs=pd.Series(obs, index=b.dates))
     g = {**g, **({"NL1": convex(F1)} if "NL1" in extras else {})}
-    return data, {"g": g, "efold": efold, "basin": b, "n0_record": n0_record, "melt_factor": melt,
+    return data, {"g": g, "persistence": per, "basin": b, "n0_record": n0_record, "melt_factor": melt,
                   "gaugings": gaugings, "names": names}
 
 
@@ -476,7 +475,7 @@ def redraw(data, info, name, seed):
     if name == "N0":
         v = n0_series(info["basin"], rng, info["n0_record"])
     else:
-        v = _null(rng, info["g"][name], info["efold"])
+        v = _null(rng, info["g"][name], info["persistence"])
     forms[name] = pd.Series(np.where(np.isnan(v), np.nan, np.clip(v, 0.0, None)), index=data.obs.index)
     return BasinData(gage=data.gage, formulations=forms, obs=data.obs)
 
@@ -578,8 +577,9 @@ def main():
     o = data.obs.to_numpy()
     print(f"  obs: NSE against the true flow {_nse(tr.flow.to_numpy(), o):.3f}, zero share "
           f"{np.nanmean(o == 0):.3f}, missing {np.isnan(o).mean():.3f}; {len(info['gaugings'])} gaugings; "
-          f"e-folding times: null noise {info['efold']:.1f} days (the true flow's), base errors "
-          f"{b.efold['base']:.1f}, P's error {b.efold['inter']:.1f}")
+          f"persistent errors: each with its component's correlogram (validation.persistence); share of the "
+          f"embeddings clipped: " + ", ".join(f"{k} {info['persistence'].embedding(k).clipped:.3f}"
+                                                for k in ("base", "inter", "flow")))
     t = tr.flow.to_numpy()
     ok = np.isfinite(o) & (t > 0)
     r = o[ok] / t[ok]

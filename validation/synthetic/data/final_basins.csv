@@ -1,0 +1,18 @@
+group,gauge_id,huc_02,gauge_name,area_gages2,hourly,streamflow_file,forcing_file
+representative,01139000,01,"WELLS RIVER AT WELLS RIVER, VT",246.33,True,basin_dataset_public_v1p2/usgs_streamflow/01/01139000_streamflow_qc.txt,basin_mean_forcing/nldas/01/01139000_lump_nldas_forcing_leap.txt
+representative,02011400,02,"JACKSON RIVER NEAR BACOVA, VA",407.72,True,basin_dataset_public_v1p2/usgs_streamflow/02/02011400_streamflow_qc.txt,basin_mean_forcing/nldas/02/02011400_lump_nldas_forcing_leap.txt
+representative,02350900,03,"KINCHAFOONEE CREEK NEAR DAWSON, GA",1365.12,True,basin_dataset_public_v1p2/usgs_streamflow/03/02350900_streamflow_qc.txt,basin_mean_forcing/nldas/03/02350900_lump_nldas_forcing_leap.txt
+representative,03140000,05,Mill Creek near Coshocton OH,70.35,True,basin_dataset_public_v1p2/usgs_streamflow/05/03140000_streamflow_qc.txt,basin_mean_forcing/nldas/05/03140000_lump_nldas_forcing_leap.txt
+representative,05592575,07,"HICKORY CREEK NEAR BROWNSTOWN, IL",115.25,True,basin_dataset_public_v1p2/usgs_streamflow/07/05592575_streamflow_qc.txt,basin_mean_forcing/nldas/07/05592575_lump_nldas_forcing_leap.txt
+representative,06803530,10,"ROCK CREEK NEAR CERESCO, NEBR.",309.75,True,basin_dataset_public_v1p2/usgs_streamflow/10/06803530_streamflow_qc.txt,basin_mean_forcing/nldas/10/06803530_lump_nldas_forcing_leap.txt
+representative,08164600,12,"Garcitas Ck nr Inez, TX",253.92,True,basin_dataset_public_v1p2/usgs_streamflow/12/08164600_streamflow_qc.txt,basin_mean_forcing/nldas/12/08164600_lump_nldas_forcing_leap.txt
+representative,10343500,16,SAGEHEN C NR TRUCKEE CA,27.6,True,basin_dataset_public_v1p2/usgs_streamflow/16/10343500_streamflow_qc.txt,basin_mean_forcing/nldas/16/10343500_lump_nldas_forcing_leap.txt
+representative,14166500,17,"LONG TOM RIVER NEAR NOTI, OREG.",226.52,True,basin_dataset_public_v1p2/usgs_streamflow/17/14166500_streamflow_qc.txt,basin_mean_forcing/nldas/17/14166500_lump_nldas_forcing_leap.txt
+stress: snowmelt,09081600,14,"CRYSTAL RIVER AB AVALANCHE C, NEAR REDSTONE, CO.",432.89,True,basin_dataset_public_v1p2/usgs_streamflow/14/09081600_streamflow_qc.txt,basin_mean_forcing/nldas/14/09081600_lump_nldas_forcing_leap.txt
+stress: snowmelt,12447390,17,"ANDREWS CREEK NEAR MAZAMA, WA",58.1,True,basin_dataset_public_v1p2/usgs_streamflow/17/12447390_streamflow_qc.txt,basin_mean_forcing/nldas/17/12447390_lump_nldas_forcing_leap.txt
+stress: intermittent,05595730,07,"RAYSE CREEK NEAR WALTONVILLE, IL",236.76,True,basin_dataset_public_v1p2/usgs_streamflow/07/05595730_streamflow_qc.txt,basin_mean_forcing/nldas/07/05595730_lump_nldas_forcing_leap.txt
+stress: intermittent,11124500,18,SANTA CRUZ C NR SANTA YNEZ CA,191.52,True,basin_dataset_public_v1p2/usgs_streamflow/18/11124500_streamflow_qc.txt,basin_mean_forcing/nldas/18/11124500_lump_nldas_forcing_leap.txt
+stress: flashy,07060710,11,"North Sylamore Creek near Fifty Six, AR",150.03,True,basin_dataset_public_v1p2/usgs_streamflow/11/07060710_streamflow_qc.txt,basin_mean_forcing/nldas/11/07060710_lump_nldas_forcing_leap.txt
+stress: flashy,08200000,12,"Hondo Ck nr Tarpley, TX",249.11,True,basin_dataset_public_v1p2/usgs_streamflow/12/08200000_streamflow_qc.txt,basin_mean_forcing/nldas/12/08200000_lump_nldas_forcing_leap.txt
+stress: baseflow,02111500,03,"REDDIES RIVER AT NORTH WILKESBORO, NC",233.66,True,basin_dataset_public_v1p2/usgs_streamflow/03/02111500_streamflow_qc.txt,basin_mean_forcing/nldas/03/02111500_lump_nldas_forcing_leap.txt
+stress: baseflow,01580000,02,"DEER CREEK AT ROCKS, MD",244.37,True,basin_dataset_public_v1p2/usgs_streamflow/02/01580000_streamflow_qc.txt,basin_mean_forcing/nldas/02/01580000_lump_nldas_forcing_leap.txt
