@@ -229,6 +229,9 @@ def of(b) -> BasinPersistence:
 # Check: which construction gives an error that persists as its component does
 # ---------------------------------------------------------------------------------------------------------
 CHECK_LAGS = (1, 7, 30, 90, 365)
+CHECK_SD = 0.2
+"""The errors' size in the check (log standard deviation): the correlogram is corrected for it exactly, so
+the check does not depend on it."""
 GAP_LAGS = 3 * 365
 
 
@@ -239,18 +242,14 @@ def check(b, draws=100, seed=0):
     'own_efold', the AR(1) with the component's own e-folding time (truth.Basin.efold; surface runoff took
     total flow's); 'correlogram', this module's embedding. Returns rows of the gaps to the target."""
     from validation import truth as T
-    from validation.c11.structures import SHARED_SD, SPECIALIST_SD, measured_errors
-    per = of(b)
+    import os
+    import pandas as pd
+    sd = {s: CHECK_SD for s in SERIES}
     try:
-        m = measured_errors(b.gauge)
-        sd = {**m["sd"], "flow": m["shared_sd"]}
-        import os
-        import pandas as pd
         d = pd.read_csv(os.path.join(os.path.dirname(T.__file__), "c11", "data", "model_errors.csv"),
                         dtype={"gauge": str}).set_index("gauge").loc[b.gauge]
         analogue = {"fast": d.F1_efold_days, "inter": d.PT_efold_days, "base": d.F2T_efold_days}
     except (FileNotFoundError, KeyError):
-        sd = {**SPECIALIST_SD, "flow": SHARED_SD}
         analogue = {}
     analogue["flow"] = b.efold["flow"]
     own = {"fast": b.efold["flow"], "inter": b.efold["inter"], "base": b.efold["base"], "flow": b.efold["flow"]}

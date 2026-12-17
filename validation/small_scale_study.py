@@ -48,7 +48,7 @@ import sys
 STUDY = "small_scale_study"
 BASINS = ["01139000", "03140000", "07060710", "11124500", "12447390"]
 PILOT_BASINS = ["11124500", "12447390"]
-NEAR_COPY_STEPS = [0, 2]
+NEAR_COPY_STEPS = [0, 1]
 YEARS = 20
 DAILY_ARCHIVE = "basin_timeseries_v1p2_metForcing_obsFlow.zip"
 MODEL_ARCHIVE = "basin_timeseries_v1p2_modelOutput_nldas.zip"

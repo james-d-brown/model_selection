@@ -41,12 +41,13 @@ def score(ans, final: set, tier: str | None, mode: str) -> dict:
     """The run's final set against the sets fixed by construction, in every tier and mode: the members, or
     the composite B in place of one of them (B is their mean). A false selection is a formulation that
     adds nothing given formulations also selected: R1 given the first member, R2 and B given all the
-    members, the near-copy given its original; anything in the all-null structure. A redundant formulation
+    members, the near-copy given its original; N0 given anything; anything in the all-null structure. A redundant formulation
     selected while one of its sources is missing is a substitute (the copy in the original's place
     included: whether the two are distinguishable is an amount, tested on the fully synthetic series)."""
     members = list(ans["members"])
     sources = {"R1": set(members[:1]), "R2": set(members)} if members else {}
     sources.update({f: set([src] if isinstance(src, str) else src) for f, src in ans.get("sources", {}).items()})
+    sources.update({f: set() for f in ans.get("nulls", []) if f not in sources})   # N0: adds nothing given anything
     if not members:                                   # all null
         false, subs = sorted(final), []
     else:
@@ -83,7 +84,7 @@ def prepare_basin(task):
         from validation.truth import Basin
         b = Basin(opts["exe"], opts["runs"], opts["daily"], basin)
         sizes, margins = choose_sizes(b, seed=0, years=years)
-        clean = {"sd": {k: float(v) for k, v in sizes["sd"].items()},
+        clean = {"version": int(sizes["version"]), "obs_log_sd": float(sizes["obs_log_sd"]),
                  "shared_sd": float(sizes["shared_sd"]), "drop": list(sizes["drop"]),
                  "drop_fractional": list(sizes["drop_fractional"]),
                  "near_copy_sd": [float(v) for v in sizes.get("near_copy_sd", [])]}

@@ -133,6 +133,7 @@ def score_run(answer: dict, result: dict) -> dict:
         members = list(answer.get("members") or [])
         sources = {"R1": set(members[:1]), "R2": set(members)} if members else {}
         sources.update({f: set([s] if isinstance(s, str) else s) for f, s in (answer.get("sources") or {}).items()})
+        sources.update({f: set() for f in answer.get("nulls") or [] if f not in sources})
         if carries_all(forward, sets):
             reason = "removed by the backward pass"
         elif any(f in final and sources[f] & need and not any(f in s for s in sets) for f in sources):

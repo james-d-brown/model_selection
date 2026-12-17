@@ -3,8 +3,8 @@ first designed as the old C7, scratchpad validation/c7_design.md). The answer of
 by how its formulations are built:
 
 - a specialist carries the true version of one routed component of SAC-SMA's flow (surface runoff: surface,
-  direct and impervious-area runoff, the truth's "fast" column; interflow, most of the quickflow; or baseflow) with
-  persistent multiplicative error (with its component's correlogram, validation.persistence), and takes its other two components from its own degraded rerun of the
+  direct and impervious-area runoff, the truth's "fast" column; interflow, most of the quickflow; or baseflow)
+  exactly, and takes its other two components from its own degraded rerun of the
   model (each specialist from a different rerun, so that their errors are independent except where an
   error is shared on purpose);
 - every other formulation is an exact function of the members (a blend) or a function of them times noise
@@ -29,26 +29,26 @@ import pandas as pd
 from validation import truth as T
 
 STRUCTURES = ("one_informative", "fractional", "composites", "near_copies", "shared_errors", "all_null")
-SPECIALIST_SD = {"fast": 0.15, "inter": 0.30, "base": 0.20}
-"""Fallback error sizes (log sd), used only for a basin without measured model errors."""
+SIZES_VERSION = 3
+"""The version of choose_sizes' rules (exact specialists; the near-copy's error from the measurement error).
+structure refuses sizes of another version, so sizes chosen under earlier rules cannot be used by mistake."""
 
 
 def measured_errors(gauge: str) -> dict:
-    """The basin's measured model errors (c11/data/model_errors.csv, from scripts/validation/synthetic/model_errors.py): each
-    specialist's error size from its analogue (surface runoff: F1, the rerun whose fast flow the interflow
-    specialist carries; interflow: PT; baseflow: F2T), and the shared error between independent reruns (F1
-    and F3). Only the sizes: each error's persistence is its component's own (validation.persistence)."""
+    """The error shared by the independent reruns F1 and F3 in the basin (c11/data/model_errors.csv, from
+    scripts/validation/synthetic/model_errors.py): the square root of the covariance of their errors, each the
+    logarithm of the ratio to the truth on the square-root scale."""
     import os
     path = os.path.join(os.path.dirname(__file__), "data", "model_errors.csv")
     row = pd.read_csv(path, dtype={"gauge": str}).set_index("gauge").loc[gauge]
-    return {"sd": {"fast": row.F1_sd, "inter": row.PT_sd, "base": row.F2T_sd},
-            "shared_sd": row.shared_sd_F1_F3}
-SHARED_SD = 0.2
-"""The shared error's log sd in the shared-errors structure (placeholder, as above)."""
-NEAR_COPY_FRACTIONS = (0.05, 0.1, 0.25, 0.5, 1.0)
-"""C5's five steps on the semi-synthetic basins: the near-copy's own error (log sd) as these fractions of
-S_i's own error size, from almost identical to as noisy again (construction parameters; the steps'
-amounts are not calculable here, so the steps against the floor are tested on the fully synthetic series)."""
+    return {"shared_sd": float(row.shared_sd_F1_F3)}
+
+
+NEAR_COPY_FRACTIONS = (0.1, 1.0)
+"""The near-copy's error at each step, as a fraction of the synthetic observations' measurement error (the log
+standard deviation of observations over truth on the flow scale): a tenth of it, and all of it. A copy that
+differs from its original by less than the observations can resolve is the same flow for practical purposes;
+the two steps test commission for a near-collinear copy and for one as different as the measurement error."""
 
 
 
@@ -59,21 +59,20 @@ def _rerun_storm(b, rng):
     return b.rerun(None, b.forcing.assign(prcp=p))
 
 
-def specialists(b, rng, sd=None, shared_sd=0.0):
-    """The three specialists and their bare true components with error. Each specialist's degraded parts
-    come from its own rerun. Each own error has its component's correlogram (validation.persistence) and the
-    analogue's size. shared_sd > 0 multiplies every specialist's own error by a common persistent lognormal
-    factor with total flow's correlogram (the shared-errors structure)."""
+def specialists(b, rng, shared_sd=0.0):
+    """The three specialists and their bare true components. A specialist carries its true component
+    exactly and takes its other two components from its own degraded rerun (storm depth and timing errors),
+    so it represents its own component better than any other formulation, in every basin. shared_sd > 0
+    multiplies every specialist's own component by one common persistent lognormal factor with total flow's
+    correlogram (the shared-errors structure). shared_sd is on the square-root scale, where it is measured
+    (measured_errors), so the factor on flow has log standard deviation 2 shared_sd."""
     from validation import persistence as PER
     per = PER.of(b)
-    sd = {**SPECIALIST_SD, **(sd or {})}
     n = len(b.dates)
     tr = b.truth
-    common = per.lognormal(rng, "flow", shared_sd) if shared_sd > 0 else np.ones(n)
-    err = {c: (per.lognormal(rng, c, sd[c]) if per.r[c] is not None else np.ones(n)) * common
-           for c in ("fast", "inter", "base")}
+    common = per.lognormal(rng, "flow", 2.0 * shared_sd) if shared_sd > 0 else np.ones(n)
     true = {"fast": tr.fast.to_numpy(), "inter": tr.inter.to_numpy(), "base": tr.base.to_numpy()}
-    comp = {c: true[c] * err[c] for c in true}
+    comp = {c: true[c] * common for c in true}
     reruns = {c: _rerun_storm(b, rng) for c in ("fast", "inter", "base")}   # (fast, inter, base) each
     idx = {"fast": 0, "inter": 1, "base": 2}
     spec, degraded = {}, {}
@@ -86,14 +85,14 @@ def specialists(b, rng, sd=None, shared_sd=0.0):
 
 
 def structure(b, seed, name, years=None, step=0, sizes=None):
-    """(BasinData, answer) of one C11 structure (module docstring). sizes: {"sd", "shared_sd",
-    "drop", "near_copy_sd"} (choose_sizes); by default the basin's measured errors, nothing dropped. A dropped
+    """(BasinData, answer) of one C11 structure (module docstring). sizes: from choose_sizes (computed here when
+    None), of version SIZES_VERSION. A dropped
     specialist (a component that is zero on every day of the record) is left out of the structure."""
     if sizes is None:
-        try:
-            sizes = {**measured_errors(b.gauge), "drop": []}
-        except (FileNotFoundError, KeyError):
-            sizes = {"sd": dict(SPECIALIST_SD), "shared_sd": SHARED_SD, "drop": []}
+        sizes, _ = choose_sizes(b, years=years)
+    if sizes.get("version") != SIZES_VERSION:
+        raise ValueError(f"sizes of version {sizes.get('version')}, not {SIZES_VERSION}: rerun the study's setup step "
+                         f"after deleting setup/c11_sizes.csv")
     from model_selection.io.basin import BasinData
     rng = np.random.default_rng(seed)
     n = len(b.dates)
@@ -102,18 +101,18 @@ def structure(b, seed, name, years=None, step=0, sizes=None):
     per = PER.of(b)
     forms, ans = {}, {"members": [], "equivalent": [], "exchangeable": {}, "nulls": []}
     if name == "one_informative":
-        spec, _, deg = specialists(b, rng, sd=sizes["sd"])
+        spec, _, deg = specialists(b, rng)
         forms["S_i"] = spec["inter"]
         ans["_degraded"] = {"S_i": deg["inter"]}
         ans["members"] = ["S_i"]
     elif name == "fractional":
-        _, comp, _ = specialists(b, rng, sd=sizes["sd"])
+        _, comp, _ = specialists(b, rng)
         cn = {"fast": "C_s", "inter": "C_i", "base": "C_b"}
         keep_f = [c for c in ("fast", "inter", "base") if c not in sizes.get("drop_fractional", [])]
         forms.update({cn[c]: comp[c] for c in keep_f})
         ans["members"] = [cn[c] for c in keep_f]
     elif name in ("composites", "near_copies", "shared_errors"):
-        spec, _, deg = specialists(b, rng, sd=sizes["sd"],
+        spec, _, deg = specialists(b, rng,
                                    shared_sd=sizes["shared_sd"] if name == "shared_errors" else 0.0)
         names = {"fast": "S_s", "inter": "S_i", "base": "S_b"}
         keep_c = [c for c in ("fast", "inter", "base") if c not in sizes["drop"]]
@@ -148,6 +147,12 @@ def structure(b, seed, name, years=None, step=0, sizes=None):
         ans["nulls"] = ["R1", "R2"]
         # the level's median over the whole record, which truth.skewed_noise scales by
         ans["_noise_median"] = {k: float(np.median(g[g > 0])) for k, g in (("R1", members[0]), ("R2", level2))}
+        if name in ("fractional", "shared_errors"):
+            # G.5.2: a run of the model on weather from outside the record (N0), which adds nothing
+            full, _ = T.complete_water_years(b.dates)
+            record = (full[-years], full[-1]) if years else (full[0], full[-1])
+            forms["N0"] = T.n0_series(b, rng, record)
+            ans["nulls"].append("N0")
     else:                  # all null: the model on weather from outside the record (N0), twice, and one times noise
         full, _ = T.complete_water_years(b.dates)
         record = (full[-years], full[-1]) if years else (full[0], full[-1])
@@ -206,14 +211,18 @@ def check_construction(data, ans, truth_flow, efold_days):
 
 
 def choose_sizes(b, seed=0, years=None):
-    """Error sizes and members for the basin, from the construction alone. Every specialist keeps its
-    measured error size (realistic difficulty) and is a member wherever its true component flows in the
-    record (a component that is zero on every day carries nothing and is left out). The near-copy's own
-    error at each of C5's steps is NEAR_COPY_FRACTIONS times S_i's error size. Returns the sizes (with
-    "drop", "drop_fractional" and "near_copy_sd") and an empty dict (no amounts are calculable here)."""
-    base = measured_errors(b.gauge)
+    """Sizes and members for the basin, from the construction alone. A specialist is a member wherever its
+    true component flows in the record (a component that is zero on every day carries nothing and is left
+    out). The shared-errors factor has the error shared by F1 and F3 (measured_errors). The near-copy's error at
+    each step is NEAR_COPY_FRACTIONS times the synthetic observations' measurement error, the log standard
+    deviation of observations over truth on the flow scale in one draw of the rating model (seed). Returns the
+    sizes and an empty dict (no amounts are calculable here)."""
     tr = b.truth
     zero = [c for c in ("fast", "inter", "base") if not np.any(tr[c].to_numpy() > 0)]
-    sizes = {**base, "sd": dict(base["sd"]), "drop": list(zero), "drop_fractional": list(zero),
-             "near_copy_sd": [float(f * base["sd"]["inter"]) for f in NEAR_COPY_FRACTIONS]}
+    q = tr.flow.to_numpy()
+    o, _ = T.rating_error(q, b.dates, b.observed, np.random.default_rng(seed))
+    ok = np.isfinite(o) & (o > 0) & (q > 0)
+    obs_sd = float(np.std(np.log(o[ok] / q[ok])))
+    sizes = {"version": SIZES_VERSION, **measured_errors(b.gauge), "drop": list(zero), "drop_fractional": list(zero),
+             "obs_log_sd": obs_sd, "near_copy_sd": [float(f * obs_sd) for f in NEAR_COPY_FRACTIONS]}
     return sizes, {}
