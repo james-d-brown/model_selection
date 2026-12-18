@@ -116,19 +116,22 @@ run of a structure and mode has finished yet."""
 
 
 def longest_first(tasks: list, done) -> list:
-    """The tasks in decreasing order of expected minutes, so that the long runs start while every worker is
-    free and the short ones fill the end (longest-processing-time scheduling; Graham, 1969). A task's
-    expected minutes are the median of the finished runs of its structure and mode (done: runs.csv); a
-    structure and mode with no finished run comes first, in SLOW_FIRST's order, uncensored before
-    censored (the slower in the pilot)."""
+    """The tasks one realization (seed) at a time, in increasing seed, so that every structure of a seed is
+    finished before the next seed starts: however many seeds are asked for, the runs done so far are always
+    complete realizations, and the rate per realization gives a fair time to finish. Within a seed, in
+    decreasing order of expected minutes, so that the long runs start while every worker is free and the
+    short ones fill the end (longest-processing-time scheduling; Graham, 1969). A task's expected minutes are
+    the median of the finished runs of its structure and mode (done: runs.csv); a structure and mode with no
+    finished run comes first within its seed, in SLOW_FIRST's order, uncensored before censored (the slower
+    in the pilot)."""
     ok = done[done.error.isna()] if len(done) else done
     median = ok.groupby(["structure", "mode"]).minutes.median().to_dict() if len(ok) else {}
 
     def key(t):
-        st, m = t[4], t[3]
+        seed, st, m = t[1], t[4], t[3]
         known = median.get((st, m))
         rank = SLOW_FIRST.index(st) if st in SLOW_FIRST else len(SLOW_FIRST)
-        return (0, rank, m != "uncensored") if known is None else (1, -float(known), rank)
+        return (seed,) + ((0, rank, m != "uncensored") if known is None else (1, -float(known), rank))
     return sorted(tasks, key=key)
 
 

@@ -2,6 +2,7 @@
 first designed as the old C7, scratchpad validation/c7_design.md). The answer of every structure is a set fixed
 by how its formulations are built:
 
+- a fractional member is one routed component from its own degraded rerun (storm depth and timing errors);
 - a specialist carries the true version of one routed component of SAC-SMA's flow (surface runoff: surface,
   direct and impervious-area runoff, the truth's "fast" column; interflow, most of the quickflow; or baseflow)
   exactly, and takes its other two components from its own degraded rerun of the
@@ -106,7 +107,11 @@ def structure(b, seed, name, years=None, step=0, sizes=None):
         ans["_degraded"] = {"S_i": deg["inter"]}
         ans["members"] = ["S_i"]
     elif name == "fractional":
-        _, comp, _ = specialists(b, rng)
+        # each member is its component from its own degraded rerun (storm depth and timing errors, as in F1):
+        # individually poor, jointly complete, and not exact, since no set of real formulations reproduces the
+        # observations to within their measurement error
+        order = ("fast", "inter", "base")
+        comp = {c: _rerun_storm(b, rng)[i] for i, c in enumerate(order)}
         cn = {"fast": "C_s", "inter": "C_i", "base": "C_b"}
         keep_f = [c for c in ("fast", "inter", "base") if c not in sizes.get("drop_fractional", [])]
         forms.update({cn[c]: comp[c] for c in keep_f})
