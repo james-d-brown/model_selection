@@ -1,8 +1,9 @@
 """Entry point of the validation studies (Appendix G): python -m validation STUDY STEP [options].
-Studies: small_scale_study (validation.small_scale_study). The container runs this module."""
+Studies: small_scale_study (validation.small_scale_study); c11_difficulty (validation.c11.difficulty). The
+container runs this module."""
 import sys
 
-STUDIES = {"small_scale_study": "validation.small_scale_study"}
+STUDIES = {"small_scale_study": "validation.small_scale_study", "c11_difficulty": "validation.c11.difficulty"}
 
 
 def main():

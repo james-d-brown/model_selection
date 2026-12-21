@@ -355,3 +355,38 @@ def test_step_outcome_rests_on_the_test_decision_alone(accepted, p, below_floor,
     step = SelectionStep(formulation="a", association=0.1, p_value=p, accepted=accepted, n_selected_before=0,
                          n_candidates_tested=2, dependence_lag=0, magnitude_unsubstantiated=below_floor)
     assert step_outcome(step, alpha=0.05) == expected and expected in STEP_OUTCOMES
+
+
+def test_every_round_records_every_candidate_it_tested():
+    res = greedy_forward_selection(_sample(), _tier({"a": 0.5, "b": 0.3, "c": 0.0}), 99, rng=np.random.default_rng(1))
+    first, last = res.trajectory[0], res.trajectory[-1]
+    assert [c["formulation"] for c in first.round_candidates] == ["a", "b", "c"]
+    assert [c["formulation"] for c in last.round_candidates] == ["c"]
+    for st in res.trajectory:
+        own = next(c for c in st.round_candidates if c["formulation"] == st.formulation)
+        assert own["p_value"] == st.p_value and own["effect"] == st.effect and own["significant"] == st.accepted
+    # round 1 computes every candidate's effect; its other candidates' significance is recorded too
+    assert all(c["effect"] is not None for c in first.round_candidates)
+    assert [c["significant"] for c in first.round_candidates] == [True, True, False]
+
+
+def test_only_the_stopping_round_records_every_candidates_effective_sample_size():
+    res = greedy_forward_selection(_sample(("a", "b", "c", "d")), _tier({"a": 0.5, "b": 0.0, "c": 0.0, "d": 0.0}),
+                                   99, rng=np.random.default_rng(4))
+    accepted, stop = res.trajectory[0], res.trajectory[-1]
+    assert accepted.accepted and not stop.accepted
+    assert all(c["effective_sample_size"] is None for c in accepted.round_candidates)
+    sizes = {c["formulation"]: c["effective_sample_size"] for c in stop.round_candidates}
+    assert set(sizes) == {"b", "c", "d"} and all(v is not None and v > 0 for v in sizes.values())
+    assert sizes[stop.formulation] == stop.effective_sample_size
+
+
+def test_the_diagnostic_stream_leaves_the_selections_stream_untouched():
+    from model_selection.selection.greedy import _diagnostic_stream
+    a, b = np.random.default_rng(11), np.random.default_rng(11)
+    d = _diagnostic_stream(a, 3)
+    d.random(5)
+    assert np.array_equal(a.spawn(1)[0].random(4), b.spawn(1)[0].random(4))
+    assert np.array_equal(a.random(4), b.random(4))
+    assert not np.array_equal(_diagnostic_stream(np.random.default_rng(11), 3).random(4),
+                              np.random.default_rng(11).spawn(1)[0].random(4))

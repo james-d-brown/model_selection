@@ -136,6 +136,13 @@ class SelectionStep:
     level: float | None = None
     """The level the acceptance test decided at: alpha times the tier's share
     (selection.tiers.tier_level)."""
+    round_candidates: list[dict] = field(default_factory=list)
+    """Every candidate this round tested, for diagnostics: its statistic, its
+    p-value against the null of the maximum, whether it was significant at the
+    level, and its effect size where the round computed one (every candidate
+    in round 1 and when none is significant; otherwise the significant ones).
+    In a round that stops the selection, also each candidate's effective sample
+    size. Recorded only: nothing here changes a decision or a draw."""
 
 
 @dataclass
@@ -246,6 +253,30 @@ def _thinning_record(record: SelectionSample, selected: list[str], winner: str, 
     return {"n_samples": int(n), "n_samples_record": int(n_full), "effective_sample_size": float(n_eff),
             "effective_sample_size_record": float(n_eff_full),
             "information_retained": float(min(1.0, n_eff / n_eff_full)) if n_eff_full > 0 else None}
+
+
+def _diagnostic_stream(rng: np.random.Generator, round_no: int) -> np.random.Generator:
+    """A random stream for diagnostics that is independent of the selection's
+    and leaves it untouched: rng.spawn would advance rng's count of children,
+    and with it every later child's draws. Derived from rng's seed sequence
+    with a spawn key that rng's own children do not reach."""
+    seq = getattr(rng.bit_generator, "seed_seq", None)
+    if not isinstance(seq, np.random.SeedSequence):
+        return np.random.default_rng([2 ** 31 - 1, round_no])
+    return np.random.default_rng(np.random.SeedSequence(entropy=seq.entropy,
+                                                        spawn_key=tuple(seq.spawn_key) + (2 ** 31 - 1, round_no)))
+
+
+def _candidates_record(result, effects, significant, null_max, n_eff=None) -> list[dict]:
+    """SelectionStep.round_candidates for one round."""
+    out = []
+    for k, nm in enumerate(result.names):
+        e = effects.get(nm)
+        out.append({"formulation": nm, "statistic": float(result.observed[k]),
+                    "p_value": float(permutation_p_value(float(result.observed[k]), null_max)),
+                    "significant": nm in significant, "effect": None if e is None else float(e[0]),
+                    "effective_sample_size": None if n_eff is None else n_eff.get(nm)})
+    return out
 
 
 def gate(observed: float, null_column: np.ndarray, null_max: np.ndarray, alpha: float,
@@ -565,6 +596,24 @@ def greedy_forward_selection(
                                                               test=linear_result)
         n_eff = effective_sample_size(n, width, k_y, k_x, k_c)
         elapsed_since(f"{tier.name} round {round_no}: effective sample size", t_neff)
+        all_n_eff = None
+        if not accepted:
+            # The round stops the selection: the effective sample size of every candidate it tested, for
+            # diagnostics, from a stream independent of the selection's (_diagnostic_stream).
+            with timed(f"{tier.name} round {round_no}: effective sample sizes of the other candidates (diagnostic)"):
+                diag = _diagnostic_stream(rng, round_no)
+                lin = LinearResidualTest(run_length=getattr(tier.test, "run_length", DEFAULT_RUN_LENGTH))
+                others = [nm for nm in result.names if nm != winner]
+                all_n_eff = {winner: float(n_eff)}
+                if others:
+                    lin_all = result if isinstance(tier.test, LinearResidualTest) else lin.run(
+                        {nm: candidates[nm] for nm in others}, obs, z, n_permutations, diag, time_positions, lag,
+                        grid_step=sample.grid_step)
+                    for nm in others:
+                        w_nm = lin.unrestricted_width_draws(candidates[nm], obs, z_test, n_permutations, diag,
+                                                            time_positions, lag, grid_step=sample.grid_step,
+                                                            test=lin_all)
+                        all_n_eff[nm] = float(effective_sample_size(n, w_nm, k_y, as2d(candidates[nm]).shape[1], k_c))
         thinning = (None if sample.thinned_from is None else
                     _thinning_record(sample.thinned_from, selected, winner, n_eff, n, n_permutations,
                                      k_partialled, round_no, getattr(tier.test, "run_length", DEFAULT_RUN_LENGTH)))
@@ -585,6 +634,7 @@ def greedy_forward_selection(
             effective_sample_size=n_eff,
             thinning=thinning,
             level=test_level,
+            round_candidates=_candidates_record(result, effects, significant, null_max, all_n_eff),
         ))
         if forced is not None:
             trajectory[-1].diagnostics["forced"] = {"forced": bool(pending), "accepted_by_test": bool(decided)}

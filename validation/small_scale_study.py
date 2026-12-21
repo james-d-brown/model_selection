@@ -148,7 +148,7 @@ def c11(p, a, basins, first_seed, seeds):
     out = os.path.join(p["c11"], "runs.csv")
     opts = dict(exe=a.exe, runs=p["runs"], daily=p["daily"], threads=a.threads,
                 sizes=dict(zip(sz.basin, sz["sizes"])), margins=dict(zip(sz.basin, sz["margins"])),
-                keep=os.path.join(p["c11"], "results"))
+                keep=os.path.join(p["c11"], "results"), difficulty=a.difficulty)
     done = done_keys(out, S.COLUMNS, S.KEY)
     tasks = [(b, s, YEARS, m, st, step, opts)
              for s in range(first_seed, first_seed + seeds) for m in a.modes for st in a.structures
@@ -245,6 +245,9 @@ def main(argv=None):
     ap.add_argument("--modes", nargs="+", default=["uncensored", "censored"])
     ap.add_argument("--workers", type=int, default=6, help="runs in parallel (one core each)")
     ap.add_argument("--threads", type=int, default=1, help="threads per run")
+    ap.add_argument("--difficulty", action="store_true",
+                    help="c11: also compute each member's diagnostic within the run (validation.c11.difficulty; "
+                         "costly, off by default: run c11_difficulty after the runs instead)")
     ap.add_argument("--records", type=int, default=10000, help="fs_compare: generated records per basin")
     a = ap.parse_args(argv)
     a.basins = [b.strip().zfill(8) for b in a.basins.split(",") if b.strip()]

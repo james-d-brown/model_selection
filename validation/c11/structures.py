@@ -60,13 +60,14 @@ def _rerun_storm(b, rng):
     return b.rerun(None, b.forcing.assign(prcp=p))
 
 
-def specialists(b, rng, shared_sd=0.0):
+def specialists(b, rng, shared_sd=0.0, keep=None):
     """The three specialists and their bare true components. A specialist carries its true component
     exactly and takes its other two components from its own degraded rerun (storm depth and timing errors),
     so it represents its own component better than any other formulation, in every basin. shared_sd > 0
     multiplies every specialist's own component by one common persistent lognormal factor with total flow's
     correlogram (the shared-errors structure). shared_sd is on the square-root scale, where it is measured
-    (measured_errors), so the factor on flow has log standard deviation 2 shared_sd."""
+    (measured_errors), so the factor on flow has log standard deviation 2 shared_sd. keep: a dict, given
+    the own components and the reruns (for validation.c11.difficulty); it draws nothing."""
     from validation import persistence as PER
     per = PER.of(b)
     n = len(b.dates)
@@ -82,13 +83,17 @@ def specialists(b, rng, shared_sd=0.0):
         degraded[c] = sum(parts) - parts[idx[c]]                 # the rerun's other two components
         parts[idx[c]] = comp[c]
         spec[c] = parts[0] + parts[1] + parts[2]
+    if keep is not None:
+        keep.update(comp=comp, reruns=reruns)
     return spec, comp, degraded
 
 
-def structure(b, seed, name, years=None, step=0, sizes=None):
+def structure(b, seed, name, years=None, step=0, sizes=None, parts=None):
     """(BasinData, answer) of one C11 structure (module docstring). sizes: from choose_sizes (computed here when
     None), of version SIZES_VERSION. A dropped
-    specialist (a component that is zero on every day of the record) is left out of the structure."""
+    specialist (a component that is zero on every day of the record) is left out of the structure. parts: a
+    dict, given the specialists' own components and reruns, or the fractional members' components, each over
+    the record (for validation.c11.difficulty); it draws nothing, so the structure is unchanged."""
     if sizes is None:
         sizes, _ = choose_sizes(b, years=years)
     if sizes.get("version") != SIZES_VERSION:
@@ -102,7 +107,8 @@ def structure(b, seed, name, years=None, step=0, sizes=None):
     per = PER.of(b)
     forms, ans = {}, {"members": [], "equivalent": [], "exchangeable": {}, "nulls": []}
     if name == "one_informative":
-        spec, _, deg = specialists(b, rng)
+        kept = {}
+        spec, _, deg = specialists(b, rng, keep=kept)
         forms["S_i"] = spec["inter"]
         ans["_degraded"] = {"S_i": deg["inter"]}
         ans["members"] = ["S_i"]
@@ -112,13 +118,15 @@ def structure(b, seed, name, years=None, step=0, sizes=None):
         # observations to within their measurement error
         order = ("fast", "inter", "base")
         comp = {c: _rerun_storm(b, rng)[i] for i, c in enumerate(order)}
+        kept = {"fractional": comp}
         cn = {"fast": "C_s", "inter": "C_i", "base": "C_b"}
         keep_f = [c for c in ("fast", "inter", "base") if c not in sizes.get("drop_fractional", [])]
         forms.update({cn[c]: comp[c] for c in keep_f})
         ans["members"] = [cn[c] for c in keep_f]
     elif name in ("composites", "near_copies", "shared_errors"):
-        spec, _, deg = specialists(b, rng,
-                                   shared_sd=sizes["shared_sd"] if name == "shared_errors" else 0.0)
+        kept = {}
+        spec, _, deg = specialists(b, rng, shared_sd=sizes["shared_sd"] if name == "shared_errors" else 0.0,
+                                   keep=kept)
         names = {"fast": "S_s", "inter": "S_i", "base": "S_b"}
         keep_c = [c for c in ("fast", "inter", "base") if c not in sizes["drop"]]
         forms.update({names[c]: spec[c] for c in keep_c})
@@ -173,6 +181,9 @@ def structure(b, seed, name, years=None, step=0, sizes=None):
     data = BasinData(gage=f"{b.gauge}_{name}_r{seed}", formulations={k: s_(v) for k, v in forms.items()},
                      obs=pd.Series(obs, index=b.dates)[keep])
     ans["_degraded"] = {k: v[keep] for k, v in ans.get("_degraded", {}).items()}
+    if parts is not None and name != "all_null":
+        tr = lambda d: {k: (tuple(x[keep] for x in v) if isinstance(v, tuple) else v[keep]) for k, v in d.items()}
+        parts.update({k: tr(v) for k, v in kept.items()})
     ans["_sizes"] = sizes
     return data, ans
 

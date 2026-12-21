@@ -413,6 +413,7 @@ def selection_to_records(sel: SelectionResult | None, n_features: int = 1) -> di
                 "outcome": st.outcome,
                 "outcome_meaning": STEP_OUTCOMES.get(st.outcome) if st.outcome else None,
                 "thinning": st.thinning,
+                "round_candidates": st.round_candidates,
             }
             for st in sel.trajectory
         ],

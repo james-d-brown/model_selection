@@ -95,6 +95,17 @@ def prepare_basin(task):
         return {"basin": basin, "error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()[-800:]}
 
 
+def config(seed, threads=1):
+    """The pipeline's configuration for every C11 semi-synthetic run, as released, with pure cost for this test
+    switched off: the comparisons (reported only; this test scores the final set against the equivalent sets
+    fixed by construction, not the method's classes) and the accepted winners' relationship tests
+    (information only). Neither changes a selection or its draws. The pipeline sets its thread count from
+    the configuration (selection.stage)."""
+    from model_selection.selection import SelectionConfig
+    return SelectionConfig(measure="cascade", seed=seed, n_jobs=threads, equivalence_checks=False,
+                           information_checks=False)
+
+
 def run_task(task):
     basin, seed, years, mode, name, step, opts = task
     warnings.simplefilter("ignore")
@@ -104,7 +115,6 @@ def run_task(task):
         from model_selection.parallel import set_workers
         from model_selection.pipeline.pooled.pathway import run_pooled_analysis
         from model_selection.preprocessing.censoring import Censoring
-        from model_selection.selection import SelectionConfig
         from validation.c11.structures import structure
         from validation.truth import Basin
         set_workers(opts.get("threads", 1))
@@ -112,28 +122,38 @@ def run_task(task):
         import json
         data, ans = structure(b, seed, name, years=years, step=step,
                               sizes=json.loads(opts["sizes"][basin]) if basin in opts.get("sizes", {}) else None)
-        # the pipeline sets its thread count from the configuration (selection.stage), so it is set here
-        # pure cost for C11's semi-synthetic test, switched off: the comparisons (reported only; this test scores
-        # the final set against the equivalent sets fixed by construction, not the method's classes) and the
-        # accepted winners' relationship tests (information only). Neither changes a selection or its draws.
-        res = run_pooled_analysis(data, SelectionConfig(measure="cascade", seed=seed, n_jobs=opts.get("threads", 1),
-                                                        equivalence_checks=False, information_checks=False),
+        res = run_pooled_analysis(data, config(seed, opts.get("threads", 1)),
                                   censoring=Censoring(0.9) if mode == "censored" else None)
         final = set(res.selection.selected)
+        scored = score(ans, final, res.committed_tier, mode)
         if opts.get("keep"):                          # the whole result, for scoring C11 round by round later
             import gzip
             from model_selection.pipeline.results import pooled_result_to_dict
             import os
+            result = pooled_result_to_dict(res)
+            kept = {"answer": ans_json(ans), "result": result}
             os.makedirs(f"{opts['keep']}/{basin}", exist_ok=True)
             path = f"{opts['keep']}/{basin}/s{seed}_y{years}_{mode}_{name}_{step}.json.gz"
+            if ans["members"]:
+                # The diagnostic of what the deciding round saw for each member (validation.c11.difficulty)
+                # runs after the run's own selection, so nothing in it changes the run. It is off by default
+                # (opts "difficulty"), as its extra rounds are costly. Off, the realization's series are kept
+                # when the diagnostic would need an extra round, so that it can run later without the model.
+                from validation.c11 import difficulty as D
+                if opts.get("difficulty"):
+                    missed = set(scored["missed"].split(";")) if scored["missed"] else set()
+                    kept["difficulty"] = D.member_rows(result, ans, final, missed, data, mode, seed,
+                                                       opts.get("threads", 1))
+                elif D.needs_extra_round(result, ans["members"]):
+                    D.save_series(data, D.series_path(path))
             with gzip.open(path, "wt", encoding="utf-8") as fh:
-                json.dump({"answer": ans_json(ans), "result": pooled_result_to_dict(res)}, fh, default=str)
+                json.dump(kept, fh, default=str)
         row.update(committed_tier=res.committed_tier, selected=";".join(sorted(final)),
                    members=";".join(ans["members"]),
                    copy_sd=ans.get("copy_sd"),
                    exchangeable_reported=json.dumps((getattr(res.selection, "classes", None) or {}).get(
                        "exchangeable", {})),
-                   **score(ans, final, res.committed_tier, mode))
+                   **scored)
     except Exception as e:
         row.update(error=f"{type(e).__name__}: {e}", trace=traceback.format_exc()[-800:])
     row["minutes"] = (time.time() - t0) / 60

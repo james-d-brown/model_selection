@@ -132,3 +132,207 @@ def test_a_selected_outside_weather_run_is_a_false_selection():
     assert r["false_selections"] == "N0" and not r["correct_set"]
     r = score(ans, {"C_s", "C_i", "N0"}, "linear", "uncensored")
     assert r["false_selections"] == "N0" and r["substitutes"] == "" and r["missed"] == "C_b"
+
+
+@pytest.mark.parametrize("name", ["one_informative", "fractional", "composites", "shared_errors"])
+def test_asking_for_the_parts_changes_nothing(basin, name):
+    sizes, _ = S.choose_sizes(basin)
+    a, _ = S.structure(basin, 7, name, sizes=sizes)
+    parts = {}
+    b, _ = S.structure(basin, 7, name, sizes=sizes, parts=parts)
+    assert parts and set(a.formulations) == set(b.formulations)
+    for k in a.formulations:
+        assert np.array_equal(a.formulations[k].to_numpy(), b.formulations[k].to_numpy())
+    assert np.array_equal(a.obs.to_numpy(), b.obs.to_numpy())
+
+
+def _step(f, accepted, effect, p=0.01, n_eff=100.0, tier="linear", n_blocks=20.0):
+    return {"formulation": f, "accepted": accepted, "effect": effect, "p_value": p, "level": 0.025, "tier": tier,
+            "effective_sample_size": n_eff, "n_candidates_tested": 5, "dependence": {"n_blocks": n_blocks}}
+
+
+def test_the_diagnostic_reads_accepted_members_and_the_stopping_winner_from_the_trajectory():
+    from validation.c11.difficulty import read_steps
+    result = {"pooled_trajectory": [_step("S_b", True, 0.9), _step("R2", True, 0.2), _step("S_s", True, 0.1),
+                                    _step("S_i", False, 0.04, p=0.11, n_eff=87.0)]}
+    known, selected = read_steps(result, ["S_s", "S_i", "S_b"])
+    assert selected == ["S_b", "R2", "S_s"]
+    assert known["S_s"][0] == "accepted" and known["S_s"][1]["given"] == "S_b;R2"
+    assert known["S_i"][0] == "stopping winner" and known["S_i"][1]["effective_sample_size"] == 87.0
+    assert known["S_i"][1]["given"] == "S_b;R2;S_s" and known["S_i"][1]["n_blocks"] == 20.0
+
+
+def test_a_member_that_never_won_gets_one_more_round_after_the_runs_selection(monkeypatch):
+    from validation.c11 import difficulty as D
+    result = {"committed_tier": "linear", "adequacy_floor": 0.02,
+              "pooled_trajectory": [_step("S_b", True, 0.9), _step("R1", False, 0.04)]}
+    calls = []
+    monkeypatch.setattr(D, "prepared", lambda data, mode, seed, threads=1: ("sample", "tiers", "cfg"))
+    monkeypatch.setattr(D, "extra_round", lambda sample, tiers, cfg, tier, selected, m, rng:
+                        calls.append((tier, list(selected), m)) or {"effect": 0.01, "given": ";".join(selected)})
+    ans = {"members": ["S_s", "S_i", "S_b"]}
+    rows = {r["member"]: r for r in D.member_rows(result, ans, {"S_b"}, {"S_s", "S_i"}, None, "censored", 3)}
+    assert calls == [("linear", ["S_b"], "S_s"), ("linear", ["S_b"], "S_i")]
+    assert rows["S_b"]["source"] == "accepted" and rows["S_b"]["outcome"] == "selected"
+    assert rows["S_s"]["source"] == "extra round" and rows["S_s"]["outcome"] == "missed"
+    assert rows["S_i"]["floor"] == 0.02
+
+
+def test_an_extra_round_that_fails_is_recorded_and_the_others_go_on(monkeypatch):
+    from validation.c11 import difficulty as D
+    result = {"committed_tier": "nonlinear", "pooled_trajectory": [_step("C_i", True, 0.8)]}
+    monkeypatch.setattr(D, "prepared", lambda *a, **k: (None, None, None))
+
+    def extra(sample, tiers, cfg, tier, selected, m, rng):
+        if m == "C_s":
+            raise RuntimeError("boom")
+        return {"effect": 0.3}
+    monkeypatch.setattr(D, "extra_round", extra)
+    rows = {r["member"]: r for r in D.member_rows(result, {"members": ["C_s", "C_i", "C_b"]}, {"C_i"},
+                                                  {"C_s", "C_b"}, None, "uncensored", 1)}
+    assert "boom" in rows["C_s"]["error"] and rows["C_b"]["effect"] == 0.3
+
+
+def test_kept_series_reproduce_the_realization_exactly(tmp_path):
+    from model_selection.io.basin import BasinData
+    from validation.c11.difficulty import load_series, save_series
+    rng = np.random.default_rng(4)
+    idx = pd.date_range("2000-10-01", periods=400, freq="D")
+    data = BasinData(gage="X_shared_errors_r1", obs=pd.Series(rng.gamma(1.0, 1.0, 400), index=idx),
+                     formulations={k: pd.Series(rng.gamma(1.0, 1.0, 400), index=idx) for k in ("S_s", "R1")})
+    save_series(data, tmp_path / "s.series.npz")
+    back = load_series(tmp_path / "s.series.npz")
+    assert back.gage == data.gage and list(back.formulations) == ["S_s", "R1"]
+    assert back.obs.index.equals(idx) and np.array_equal(back.obs.to_numpy(), data.obs.to_numpy())
+    assert all(np.array_equal(back.formulations[k].to_numpy(), data.formulations[k].to_numpy()) for k in ("S_s", "R1"))
+
+
+def test_the_later_step_uses_the_kept_series_and_needs_no_model(tmp_path, monkeypatch):
+    import gzip
+    import json
+    from model_selection.io.basin import BasinData
+    from validation.c11 import difficulty as D
+    result = {"committed_tier": "linear", "adequacy_floor": 0.02,
+              "pooled_trajectory": [_step("S_b", True, 0.9), _step("R1", False, 0.04)]}
+    assert D.needs_extra_round(result, ["S_s", "S_b"]) and not D.needs_extra_round(result, ["S_b"])
+    base = tmp_path / "results" / "B"
+    base.mkdir(parents=True)
+    path = str(base / "s1_y20_censored_shared_errors_0.json.gz")
+    with gzip.open(path, "wt") as fh:
+        json.dump({"answer": {"members": ["S_s", "S_b"]}, "result": result}, fh)
+    idx = pd.date_range("2000-10-01", periods=10, freq="D")
+    D.save_series(BasinData(gage="B", obs=pd.Series(np.arange(10.0), index=idx),
+                            formulations={"S_s": pd.Series(np.ones(10), index=idx)}), D.series_path(path))
+    seen = []
+    monkeypatch.setattr(D, "prepared", lambda data, mode, seed, threads=1: seen.append(data) or (0, 0, 0))
+    monkeypatch.setattr(D, "extra_round", lambda *a: {"effect": 0.01})
+    row = {"basin": "B", "seed": 1, "years": 20, "mode": "censored", "structure": "shared_errors", "step": 0,
+           "selected": "S_b", "missed": "S_s"}
+    opts = {"keep": str(tmp_path / "results"), "sizes": {"B": "{}"}}
+    out = D.task(("B", [row], opts))                     # by default: no extra round, no model, no test
+    assert not seen and {r["member"]: r["source"] for r in out} == {"S_s": "not computed", "S_b": "accepted"}
+    out = D.task(("B", [row], {**opts, "extra_rounds": True}))
+    assert len(seen) == 1 and np.array_equal(seen[0].obs.to_numpy(), np.arange(10.0))
+    assert {r["member"]: r["source"] for r in out} == {"S_s": "extra round", "S_b": "accepted"}
+
+
+def test_each_member_gets_what_its_deciding_round_found():
+    from validation.c11.difficulty import reason
+    base = {"level": 0.025, "floor": 0.02}
+    assert reason({**base, "source": "accepted", "p_value": 0.001, "effect": 0.5}) == "accepted"
+    assert reason({**base, "source": "stopping winner", "p_value": 0.01, "effect": 0.004}) == \
+        "significant, below the floor"
+    assert reason({**base, "source": "stopping winner", "p_value": 0.11, "effect": 0.046}) == "not significant"
+    assert reason({**base, "source": "extra round", "p_value": 0.01, "effect": 0.05}) == \
+        "significant, at or above the floor"
+    assert reason({**base, "source": "not computed"}) == "not computed"
+
+
+def test_the_summary_counts_selections_equivalent_sets_and_misses_by_reason():
+    from validation.c11.difficulty import COLUMNS, summary
+    row = dict(basin="7060710", seed=1, years=20, mode="censored", structure="composites", step=0, level=0.025,
+               floor=0.02, error=None)
+    t = pd.DataFrame([{**row, "member": "S_s", "outcome": "selected", "source": "accepted", "p_value": 0.001,
+                       "effect": 0.3},
+                      {**row, "member": "S_i", "outcome": "substituted", "source": "not computed"},
+                      {**row, "member": "S_b", "outcome": "missed", "source": "stopping winner", "p_value": 0.01,
+                       "effect": 0.01},
+                      {**row, "seed": 2, "member": "S_b", "outcome": "missed", "source": "not computed"}],
+                     columns=COLUMNS)
+    s = summary(t).iloc[0]
+    assert s.basin == "07060710" and s.runs == 2 and s.selected == 1 and s.correct_by_equivalent_set == 1
+    assert s.missed == 2 and s.missed_significant_below_the_floor == 1 and s.missed_not_computed == 1
+    assert s.missed_not_significant == 0
+
+
+def test_materiality_follows_the_stopping_rounds_ranking():
+    from validation.c11.difficulty import materiality
+    stop_ns_small = {"p_value": 0.3, "level": 0.025, "effect": 0.01}       # no candidate significant, max effect small
+    stop_ns_large = {"p_value": 0.3, "level": 0.025, "effect": 0.05}
+    stop_sig_small = {"p_value": 0.01, "level": 0.025, "effect": 0.01}     # significant, below the floor
+    assert materiality("accepted", {"effect": 0.3}, None, 0.02) == "yes"
+    assert materiality("stopping winner", {"effect": 0.046}, None, 0.02) == "yes"
+    assert materiality("stopping winner", {"effect": 0.004}, None, 0.02) == "no"
+    assert materiality("not computed", {}, stop_ns_small, 0.02) == "no"
+    assert materiality("not computed", {}, stop_ns_large, 0.02) == "unknown"
+    assert materiality("not computed", {}, stop_sig_small, 0.02) == "unknown"
+
+
+def test_a_recorded_stopping_round_gives_every_members_values():
+    from validation.c11.difficulty import member_rows
+    stop = {**_step("R1", False, 0.04, p=0.2), "level": 0.025,
+            "round_candidates": [{"formulation": "R1", "effect": 0.04, "p_value": 0.2, "effective_sample_size": 90.0},
+                                 {"formulation": "S_s", "effect": 0.03, "p_value": 0.3, "effective_sample_size": 120.0}]}
+    result = {"committed_tier": "linear", "adequacy_floor": 0.02, "pooled_trajectory": [_step("S_b", True, 0.9), stop]}
+    rows = {r["member"]: r for r in member_rows(result, {"members": ["S_s", "S_b"]}, {"S_b"}, {"S_s"}, None,
+                                                "uncensored", 1, extra=False)}
+    assert rows["S_s"]["source"] == "stopping round" and rows["S_s"]["effective_sample_size"] == 120.0
+    assert rows["S_s"]["material"] == "yes" and rows["S_s"]["given"] == "S_b"
+
+
+def test_the_summary_brackets_the_share_recovered():
+    from validation.c11.difficulty import COLUMNS, summary
+    row = dict(basin="1139000", seed=1, years=20, mode="censored", structure="shared_errors", step=0, level=0.025,
+               floor=0.02, error=None)
+    t = pd.DataFrame([{**row, "member": "S_i", "outcome": "selected", "source": "accepted", "material": "yes",
+                       "p_value": 0.001, "effect": 0.3},
+                      {**row, "member": "S_s", "outcome": "missed", "source": "stopping winner", "material": "no",
+                       "p_value": 0.01, "effect": 0.005},
+                      {**row, "member": "S_b", "outcome": "missed", "source": "not computed", "material": "unknown"},
+                      {**row, "seed": 2, "member": "S_b", "outcome": "missed", "source": "stopping winner",
+                       "material": "yes", "p_value": 0.2, "effect": 0.05}], columns=COLUMNS)
+    s = summary(t).iloc[0]
+    assert s.members == 4 and abs(s.recovered_lower - 0.25) < 1e-12 and abs(s.recovered_upper - 1 / 3) < 1e-12
+    assert s.missed_immaterial == 1 and s.missed_material_unknown == 1 and s.missed_more_data_could_address == 1
+
+
+def test_extra_rounds_are_kept_in_the_runs_file_and_read_back_later(tmp_path, monkeypatch):
+    import gzip
+    import json
+    from model_selection.io.basin import BasinData
+    from validation.c11 import difficulty as D
+    result = {"committed_tier": "linear", "adequacy_floor": 0.02,
+              "pooled_trajectory": [_step("S_b", True, 0.9), _step("R1", False, 0.04)]}
+    base = tmp_path / "results" / "B"
+    base.mkdir(parents=True)
+    path = str(base / "s1_y20_censored_shared_errors_0.json.gz")
+    with gzip.open(path, "wt") as fh:
+        json.dump({"answer": {"members": ["S_s", "S_b"]}, "result": result}, fh)
+    idx = pd.date_range("2000-10-01", periods=10, freq="D")
+    D.save_series(BasinData(gage="B", obs=pd.Series(np.arange(10.0), index=idx),
+                            formulations={"S_s": pd.Series(np.ones(10), index=idx)}), D.series_path(path))
+    calls = []
+    monkeypatch.setattr(D, "prepared", lambda data, mode, seed, threads=1: (0, 0, 0))
+    monkeypatch.setattr(D, "extra_round", lambda *a: calls.append(1) or
+                        {"effect": 0.05, "p_value": 0.2, "level": 0.025})
+    row = {"basin": "B", "seed": 1, "years": 20, "mode": "censored", "structure": "shared_errors", "step": 0,
+           "selected": "S_b", "missed": "S_s"}
+    opts = {"keep": str(tmp_path / "results"), "sizes": {"B": "{}"}}
+    D.task(("B", [row], {**opts, "extra_rounds": True}))
+    with gzip.open(path, "rt") as fh:
+        kept = json.load(fh)
+    assert kept["result"] == result and {x["member"]: x["source"] for x in kept["difficulty"]} == \
+        {"S_s": "extra round", "S_b": "accepted"}
+    assert not list(base.glob("*.tmp"))
+    out = D.task(("B", [row], opts))                    # the default step reads them, with no round run
+    assert len(calls) == 1 and {r["member"]: r["material"] for r in out} == {"S_s": "yes", "S_b": "yes"}
