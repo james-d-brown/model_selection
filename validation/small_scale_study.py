@@ -150,12 +150,20 @@ def c11(p, a, basins, first_seed, seeds):
                 sizes=dict(zip(sz.basin, sz["sizes"])), margins=dict(zip(sz.basin, sz["margins"])),
                 keep=os.path.join(p["c11"], "results"), difficulty=a.difficulty)
     done = done_keys(out, S.COLUMNS, S.KEY)
-    tasks = [(b, s, YEARS, m, st, step, opts)
-             for s in range(first_seed, first_seed + seeds) for m in a.modes for st in a.structures
+    years = a.years
+    structures = list(a.structures)
+    if not years and "all_null" in structures:
+        # the all-null structure is built from N0, which needs water years outside the record (G.5.2)
+        structures.remove("all_null")
+        print("the full record: the all-null structure is not run, and fractional and shared errors are built "
+              "without N0 (G.5.2)", flush=True)
+    tasks = [(b, s, years, m, st, step, opts)
+             for s in range(first_seed, first_seed + seeds) for m in a.modes for st in structures
              for step in (NEAR_COPY_STEPS if st == "near_copies" else [0]) for b in basins
-             if (b, str(s), str(YEARS), m, st, str(step)) not in done]
+             if (b, str(s), str(years), m, st, str(step)) not in done]
     tasks = longest_first(tasks, read(out, S.COLUMNS))
-    print(f"C11 semi-synthetic: basins {', '.join(basins)}; realizations {first_seed} to "
+    print(f"C11 semi-synthetic: {f'{years}-year records' if years else 'the full record'}; "
+          f"basins {', '.join(basins)}; realizations {first_seed} to "
           f"{first_seed + seeds - 1}; {len(tasks)} runs to do", flush=True)
     label = lambda b, s, m, st, step: f"{b} seed {s} {m} {st} step {step}"
     run_tasks(tasks, S.run_task, out, S.COLUMNS, a.workers,
@@ -241,6 +249,9 @@ def main(argv=None):
     ap.add_argument("--basins", default=",".join(BASINS), help="comma-separated gauges (default: the study's five)")
     ap.add_argument("--first-seed", type=int, default=1)
     ap.add_argument("--seeds", type=int, default=1, help="realizations per basin")
+    ap.add_argument("--years", type=int, default=YEARS,
+                    help=f"c11: the record, the last YEARS complete water years (default {YEARS}); 0: the full "
+                         "record, without N0 and the all-null structure (G.5.2)")
     ap.add_argument("--structures", nargs="+", default=list(STRUCTURES), choices=list(STRUCTURES))
     ap.add_argument("--modes", nargs="+", default=["uncensored", "censored"])
     ap.add_argument("--workers", type=int, default=6, help="runs in parallel (one core each)")

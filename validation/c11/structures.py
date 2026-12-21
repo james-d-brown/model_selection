@@ -160,13 +160,18 @@ def structure(b, seed, name, years=None, step=0, sizes=None, parts=None):
         ans["nulls"] = ["R1", "R2"]
         # the level's median over the whole record, which truth.skewed_noise scales by
         ans["_noise_median"] = {k: float(np.median(g[g > 0])) for k, g in (("R1", members[0]), ("R2", level2))}
-        if name in ("fractional", "shared_errors"):
-            # G.5.2: a run of the model on weather from outside the record (N0), which adds nothing
+        if name in ("fractional", "shared_errors") and years:
+            # G.5.2: a run of the model on weather from outside the record (N0), which adds nothing. It is
+            # built for records shorter than the full record only, where the pool of outside years gives
+            # year-to-year variety; on the full record (years None or 0) there are no outside years.
             full, _ = T.complete_water_years(b.dates)
             record = (full[-years], full[-1]) if years else (full[0], full[-1])
             forms["N0"] = T.n0_series(b, rng, record)
             ans["nulls"].append("N0")
     else:                  # all null: the model on weather from outside the record (N0), twice, and one times noise
+        if not years:
+            raise ValueError("the all-null structure is built from N0, which needs years outside the record: "
+                             "it is not run on the full record (G.5.2)")
         full, _ = T.complete_water_years(b.dates)
         record = (full[-years], full[-1]) if years else (full[0], full[-1])
         n0a, n0b = T.n0_series(b, rng, record), T.n0_series(b, rng, record)

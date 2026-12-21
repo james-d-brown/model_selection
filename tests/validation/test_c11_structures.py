@@ -101,7 +101,7 @@ def test_fractional_members_are_each_from_their_own_rerun(basin, monkeypatch):
 
     monkeypatch.setattr(S, "_rerun_storm", rerun)
     sizes, _ = S.choose_sizes(basin)
-    data, ans = S.structure(basin, 4, "fractional", sizes=sizes)
+    data, ans = S.structure(basin, 4, "fractional", years=4, sizes=sizes)
     assert len(calls) == 3                   # three independent reruns, one per member
     idx = data.formulations["C_b"].index
     for i, (name, c) in enumerate((("C_s", "fast"), ("C_i", "inter"), ("C_b", "base"))):
@@ -113,9 +113,23 @@ def test_fractional_members_are_each_from_their_own_rerun(basin, monkeypatch):
 
 def test_shared_errors_carries_the_outside_weather_run_and_the_others_do_not(basin):
     sizes, _ = S.choose_sizes(basin)
-    assert "N0" in S.structure(basin, 5, "shared_errors", sizes=sizes)[1]["nulls"]
+    assert "N0" in S.structure(basin, 5, "shared_errors", years=4, sizes=sizes)[1]["nulls"]
     for name in ("one_informative", "composites"):
         assert "N0" not in S.structure(basin, 5, name, sizes=sizes)[1]["nulls"]
+
+
+def test_the_full_record_has_no_outside_weather_run_and_no_all_null_structure(basin):
+    sizes, _ = S.choose_sizes(basin)
+    for years in (None, 0):
+        for name in ("fractional", "shared_errors"):
+            data, ans = S.structure(basin, 5, name, years=years, sizes=sizes)
+            assert "N0" not in ans["nulls"] and "N0" not in data.formulations and ans["nulls"] == ["R1", "R2"]
+        with pytest.raises(ValueError, match="all-null"):
+            S.structure(basin, 5, "all_null", years=years, sizes=sizes)
+    data, _ = S.structure(basin, 5, "shared_errors", years=None, sizes=sizes)
+    assert len(data.obs) == len(basin.dates)                   # the whole record of complete water years
+    data, _ = S.structure(basin, 5, "shared_errors", years=4, sizes=sizes)
+    assert len(data.obs) in (365 * 4, 365 * 4 + 1)
 
 
 def test_sizes_from_earlier_rules_are_refused(basin):
