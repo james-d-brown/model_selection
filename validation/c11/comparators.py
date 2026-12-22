@@ -29,7 +29,9 @@ scores every structure (PIC_STRUCTURES), because its predictors need not simulat
 exactly), or read from the series the harness kept. Usage: python -m validation c11_comparators [--root ROOT]
 [--workers N] [--rules performance|pic] (in the container: it runs the model and R) writes, beside runs.csv,
 comparators.csv (the performance rules, the default) or comparators_pic.csv (pic), one row per realization and
-rule; --summary writes comparators_summary.csv from whichever of the two exist.
+rule; --summary writes comparators_summary.csv from whichever of the two exist, and the contingency scores of
+every rule and the method (validation.c11.contingency): contingency_realizations.csv, contingency_summary.csv and,
+where difficulty.csv exists, contingency_method.csv.
 """
 from __future__ import annotations
 
@@ -294,8 +296,15 @@ def main(argv=None):
         path = os.path.join(p["c11"], "comparators_summary.csv")
         tables = [read(os.path.join(p["c11"], f), COLUMNS) for f in OUTPUTS.values()
                   if os.path.exists(os.path.join(p["c11"], f))]
-        summary(pd.concat(tables, ignore_index=True), runs).to_csv(path, index=False)
+        table = pd.concat(tables, ignore_index=True)
+        summary(table, runs).to_csv(path, index=False)
         print(f"wrote {path}", flush=True)
+        from validation.c11 import contingency
+        from validation.c11.difficulty import COLUMNS as DIFFICULTY_COLUMNS
+        dpath = os.path.join(p["c11"], "difficulty.csv")
+        difficulty = read(dpath, DIFFICULTY_COLUMNS) if os.path.exists(dpath) else None
+        for out in contingency.write(p["c11"], runs, table, difficulty):
+            print(f"wrote {out}", flush=True)
         return
     reals = runs[runs.structure.isin(STRUCTURES if a.rules == "performance" else PIC_STRUCTURES)].drop_duplicates(KEY)
     sz = read(p["sizes"], ["basin", "sizes", "margins", "minutes", "error", "trace"])

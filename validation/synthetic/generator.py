@@ -1,30 +1,30 @@
-"""Synthetic basin series for the known-answer tests (synthetic design): one basin's flow on the analysis
-scale (the square root of flow), built from independent components whose statistics are set from the
-basin's simulated true flow (basin_stats.py; data/basin_stats.json).
+"""Synthetic basin series for the known-answer tests (docs/methods.md, G.5.3): one basin's flow on the analysis
+scale (the square root of flow), built from independent components whose statistics are set from the basin's
+synthetic truth (basin_stats.py; data/basin_stats.json; data/component_shares.csv).
 
 Construction, for calendar day d(t):
-  a*(t) = m(d) + s(d) * (U_fast + U_smooth + U_slow + U_white)(t)
-  a(t)  = max(a*(t) - L, 0)                         the true flow on the analysis scale; flow a^2
-  o(t)  = a(t) * w(t)                               the observed flow on the analysis scale; flow o^2
-- m(d): the basin's annual cycle of the mean (least squares on harmonics of the calendar day).
-- s(d): the square root of the basin's annual cycle of the anomalies' variance (log-link fit).
-- U_j: independent stationary parts with variance shares w_j summing to one. Each is a Gaussian
-  recursion (fast and slow: AR(1); smooth: AR(2) with a double root; white: independent), started from
-  its stationary distribution, then put through a standardized gamma transform with skewness k, common
-  to the parts, set so that the sum has the basin's skewness of standardized anomalies
-  (k sum_j w_j^(3/2) = skew_anom). Parts are independent, so the components of the additive
-  construction are independent. The transform lowers each part's autocorrelation from rho to c_k(rho),
-  given exactly by the transform's Hermite expansion (c_k(rho) = sum_n b_n^2 rho^n, b_n the transform's
-  coefficients on the normalized Hermite polynomials; Grigoriu, 1995). The shares and scales are
-  therefore fitted so that sum_j w_j c_k(rho_j(h)) matches the basin's autocorrelation of standardized
-  anomalies at lags 1 to 3 years, each lag weighted by the inverse of its sampling standard error
-  (Bartlett, 1946), so that the precisely known short lags are matched (fit_parts).
-- L: a constant, the quantile of a* at the basin's zero-flow share, so that the true flow is zero that
-  often: a loss when positive, an offset when negative (the fitted cycle and spread describe the flow
-  with its zeros, not the flow before them). 0 in perennial basins.
-- w(t): observation error, independent of everything else: on the flow scale a lognormal factor whose
-  log is a Gaussian AR(1) with the basin's log standard deviation and lag-1 autocorrelation; on the
-  analysis scale its square root, scaled to mean one.
+  T(t) = max(m(d) + s(d) * sum_r sqrt(w_r) U_r(t) - L, 0)    the synthetic truth on the analysis scale; flow T^2
+  O(t) = T(t) * w(t)                                         the synthetic observations on the analysis scale
+- Roles r (PARTS: fast, smooth, slow, white). Each SAC-SMA component that carries flow (fast runoff, interflow,
+  baseflow) fills one role, with its share w_r of the variance on the analysis scale; a component whose share is
+  at or below zero carries no flow of its own and is omitted (component_roles). assign_roles puts a chosen
+  component in the candidate's role.
+- U_r = Gamma_k_r(G_r): a standardized gamma (Pearson type III) transform of a unit-variance Gaussian series G_r,
+  with skewness k_r, lambda times the component's SAC-SMA skewness (BasinType.skew). The G_r are independent
+  copies of one dependence structure, the sum of a fast and a slow AR(1), an AR(2) with a double root and white
+  noise (role_gaussian; its shares and time scales from fit_dynamics), fitted so that the transformed sum has the
+  basin's autocorrelation. Each transform's effect on the autocorrelation is exact from its Hermite expansion
+  (Grigoriu, 1995), and each lag is weighted by its sampling precision (Bartlett, 1946).
+- m, s and lambda. In a perennial basin: the basin's seasonal cycles of the mean (harmonics of the calendar day)
+  and of the spread (log-link fit), and lambda gives the sum the basin's skewness (third cumulants add). In a
+  basin with zero flow: the latent series' own shift and scale on each calendar day (m_day, s_day), lambda the
+  generalized-method-of-moments compromise between the zero-flow share and the skewness, and the dependence
+  fitted by simulation so that the censored series has the basin's autocorrelation (fit_censored).
+- L: 0, except in a basin with zero flow that has not been fitted under censoring, where it is the quantile of
+  the uncensored sum at the zero-flow share (basin_loss).
+- w(t): measurement error, independent of everything else: exp(sigma_O A(t) / 2 - sigma_O^2 / 8), with A a
+  unit-variance Gaussian AR(1) with the lag-one autocorrelation of the basin's log error, and sigma_O the basin's
+  log standard deviation of the observations over the truth on the flow scale, so that w has mean one.
 """
 from __future__ import annotations
 
