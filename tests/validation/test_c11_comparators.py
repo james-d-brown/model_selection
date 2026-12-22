@@ -106,6 +106,27 @@ def test_a_realization_gives_one_pic_row_with_its_steps():
     data = BasinData(gage="1", formulations={"a": pd.Series(a, idx), "n": pd.Series(rng.gamma(2.0, 1.0, 500), idx)},
                      obs=pd.Series(a + 0.3 * b, idx))
     rows = C.realization_rows(data, {"members": ["a"]}, 1, rules="pic", rng_key=(1, 20, 0, 0))
-    assert len(rows) == 1 and rows[0]["rule"] == "pic" and rows[0]["best"] == "a"
+    assert [r["rule"] for r in rows] == ["pic", "pic_spaced"] and rows[0]["best"] == "a"
     steps = json.loads(rows[0]["note"])
     assert steps[0]["best"] == "a" and steps[0]["added"] and "a" in rows[0]["kept"].split(";")
+    spaced = json.loads(rows[1]["note"])                   # independent days: the lag is short, few days dropped
+    assert spaced["dependence_lag"] >= 1 and spaced["samples"] >= 500 // (spaced["dependence_lag"] + 1)
+    assert spaced["steps"][0]["best"] == "a"
+
+
+def test_the_spaced_days_are_at_least_one_dependence_lag_apart_and_the_lag_grows_with_persistence():
+    """G.8: the rule's second application uses days one dependence lag apart, as the free-form tier does."""
+    rng = np.random.default_rng(5)
+    idx = pd.date_range("1990-10-01", periods=3650, freq="D")
+    e = rng.normal(size=3650)
+    ar = np.empty(3650)
+    ar[0] = e[0]
+    for t in range(1, 3650):
+        ar[t] = 0.97 * ar[t - 1] + e[t]
+    lags = {}
+    for name, x in (("white", rng.gamma(2.0, 1.0, 3650)), ("persistent", np.exp(0.3 * ar))):
+        rows, lag = C.spaced_days(idx, x, {"f": x * rng.lognormal(0, 0.1, 3650)}, np.random.default_rng(0))
+        gaps = np.diff((idx[rows] - idx[0]).days)
+        assert gaps.min() >= lag and len(rows) >= 3650 // (lag + 1) - 1
+        lags[name] = lag
+    assert lags["white"] <= 3 < 20 <= lags["persistent"]

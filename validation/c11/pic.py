@@ -14,8 +14,11 @@
   reproduced: in their AR1 case (Sharma and Mehrotra, 2014, Table 2), lag 2 given lag 1 is selected in 3% of
   samples, which leaving the sample out reproduces and leaving it in does not (it is selected in every sample).
 - PIC = sqrt(1 - exp(-2 PI)) (Sharma and Mehrotra, 2014, Eq. 5), PI below zero read as no dependence.
-- Selection (Sharma and Mehrotra, 2014, paragraphs 23-27): forward stepwise from an empty Z; the candidate with
-  the highest PIC is added if significant, and selection stops at the first step whose best candidate is not.
+- Selection (Sharma and Mehrotra, 2014, paragraphs 23-27): forward stepwise; the candidate with the highest PIC
+  is added if significant, and selection stops at the first step whose best candidate is not. Z starts with the
+  predictors identified beforehand (their Z, paragraph 10: "a preidentified predictor variable or vector"),
+  empty when there are none. In the comparison these are the method's seasonal phase (docs/methods.md, G.8),
+  which are never candidates and stay in Z throughout.
 - Significance: the randomization test, which the authors recommend where Gaussian residuals are doubtful
   (Sharma and Mehrotra, 2014, paragraph 48): the best candidate is randomly rearranged, so as to remove its
   dependence (Sharma, 2000, Section 3.3), 100 times (May et al., 2008), and it is significant if its PI exceeds
@@ -152,22 +155,33 @@ class _Step:
             if z is None:
                 lp = log_density(p) if lp is None else lp
                 return float(np.mean(log_density(np.column_stack([x, p])) - self.lx - lp))
-            lxpz = log_density(np.column_stack([x, p, z]))
-            lpz = log_density(np.column_stack([p, z]))
+            # [x, z, p] and [z, p]: the order of the next step's sets (Z with P appended), so a candidate that
+            # passes here cannot make the next step's Z singular (the density is the same in any column order;
+            # the check for a singular covariance, on the Cholesky factor's diagonal, is not)
+            lxpz = log_density(np.column_stack([x, z, p]))
+            lpz = log_density(np.column_stack([z, p]))
         except Singular:
             return None
         return float(np.mean(lxpz + self.lz - self.lxz - lpz))
 
 
-def stepwise(x, candidates: dict, rng, n_shuffles: int = N_SHUFFLES, percentile: float = PERCENTILE):
+def stepwise(x, candidates: dict, rng, n_shuffles: int = N_SHUFFLES, percentile: float = PERCENTILE, given=None):
     """(selected, trace). x: the response; candidates: {name: series}; rng: numpy Generator for the
-    rearrangements. trace: one dict per step (best, pi, pic, threshold, added)."""
+    rearrangements; given: predictors identified beforehand (n, or n by k), in Z from the first step and never
+    selected (None: Z starts empty). trace: one dict per step (best, pi, pic, threshold, added)."""
     x = np.asarray(x, float)
     cand = {k: np.asarray(v, float) for k, v in candidates.items()}
+    base = [] if given is None else [np.asarray(given, float).reshape(len(x), -1)]
     selected, trace = [], []
     while len(selected) < len(cand):
-        z = None if not selected else np.column_stack([cand[k] for k in selected])
-        step = _Step(x, z)
+        cols = base + [cand[k][:, None] for k in selected]
+        z = None if not cols else np.column_stack(cols)
+        try:
+            step = _Step(x, z)
+        except Singular:                                   # not expected (see _Step.pi); stop rather than fail
+            trace.append({"best": None, "pi": None, "pic": None, "threshold": None, "added": False,
+                          "note": "the selected set's covariance is singular"})
+            break
         rest = [k for k in cand if k not in selected]
         lps = {k: log_density(cand[k]) for k in rest} if z is None else {}
         pis = {k: step.pi(cand[k], lps.get(k)) for k in rest}

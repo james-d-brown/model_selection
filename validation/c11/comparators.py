@@ -19,7 +19,9 @@ Rules, each applied once to a realization's whole series (no censoring), on the 
   domain, needs many basins and is not applied.
 - pic: partial informational correlation (Sharma and Mehrotra, 2014), implemented from the papers in pic.py:
   stepwise selection with the authors' randomization test (the observations the response, the formulations the
-  candidate predictors).
+  candidate predictors), with the method's seasonal phase given as predictors identified beforehand. Its
+  randomization test treats the samples as independent, so it is applied to the full record (pic) and to days
+  one dependence lag apart, as in the free-form tier (pic_spaced): the two bracket its behaviour.
 
 The performance rules score only the structures whose formulations simulate the total flow (STRUCTURES); pic
 scores every structure (PIC_STRUCTURES), because its predictors need not simulate the same variable. Each realization
@@ -48,6 +50,8 @@ STRUCTURES = ("one_informative", "composites", "near_copies", "shared_errors")
 PIC_STRUCTURES = ("one_informative", "fractional", "composites", "near_copies", "shared_errors", "all_null")
 RULES = ("margin", "best", "equivalent_q", "equivalent_inv_q")
 PIC_RULE = "pic"
+PIC_SPACED = "pic_spaced"          # the same rule on days one dependence lag apart (G.8)
+PIC_RULES = (PIC_RULE, PIC_SPACED)
 OUTPUTS = {"performance": "comparators.csv", "pic": "comparators_pic.csv"}
 COLUMNS = ["basin", "seed", "years", "structure", "step", "rule", "kept", "members", "redundant",
            "best", "threshold", "note", "error", "trace"]
@@ -117,14 +121,35 @@ def apply_rules(dates, obs, forms, seed, p05=gumboot_p05):
     return out
 
 
-def pic_rule(obs, forms, seed):
+def pic_rule(obs, forms, seed, dates=None):
     """{"pic": (kept, best, threshold, note)}: the selection, the first step's best candidate, the last step's
-    95th percentile, and the steps as JSON."""
+    95th percentile, and the steps as JSON. dates: the samples' dates; the method's seasonal phase on them is
+    given as predictors identified beforehand (G.8), None for none."""
     from validation.c11 import pic
-    sel, trace = pic.stepwise(obs, forms, np.random.default_rng(seed))
+    from model_selection.preprocessing.seasonal import seasonal_phase
+    given = None if dates is None else seasonal_phase(pd.DatetimeIndex(dates))
+    sel, trace = pic.stepwise(obs, forms, np.random.default_rng(seed), given=given)
     return {PIC_RULE: (sorted(sel), trace[0]["best"] if trace else None, trace[-1]["threshold"] if trace else None,
                        json.dumps([{k: (round(v, 6) if isinstance(v, float) else v) for k, v in t.items()}
                                    for t in trace]))}
+
+
+def spaced_days(dates, obs, forms, rng):
+    """(rows, dependence lag): days at least one dependence lag apart, as the free-form tier uses (docs/methods.md,
+    Dependence between samples): the lag is the largest Politis decorrelation lag across the formulations and the
+    observations, each as the method analyses them, minus its fit on the seasonal phase, and the days are a
+    systematic sample from a random start (the pipeline's own functions)."""
+    from model_selection.pipeline.shared import max_decorrelation_lag
+    from model_selection.preprocessing.transforms import dependence_series
+    from model_selection.statistics.significance.block_length import DEFAULT_RUN_LENGTH
+    from model_selection.statistics.significance.resampling import grid_subsample
+    idx = pd.DatetimeIndex(dates)
+    series = {k: dependence_series(np.asarray(v, float), index=idx, seasonal=True) for k, v in forms.items()}
+    series["observations"] = dependence_series(np.asarray(obs, float), index=idx, seasonal=True)
+    lag, _ = max_decorrelation_lag(series, DEFAULT_RUN_LENGTH)
+    t = ((idx - idx[0]) / pd.Timedelta(days=1)).to_numpy(float)
+    rows, _, _, _ = grid_subsample(t, 1.0, float(lag), len(t), rng, at_lag_spacing=True)
+    return rows, int(lag)
 
 
 def realization_rows(data, ans, seed, p05=gumboot_p05, rules="performance", rng_key=()):
@@ -137,7 +162,16 @@ def realization_rows(data, ans, seed, p05=gumboot_p05, rules="performance", rng_
     forms = {f: v[keep] for f, v in forms.items()}
     members = set(ans.get("members") or [])
     rows = []
-    res = (pic_rule(obs, forms, [int(seed), *rng_key]) if rules == "pic" else apply_rules(dates, obs, forms, seed, p05))
+    if rules == "pic":
+        # the full record, and days one dependence lag apart (G.8): the two bracket the rule's behaviour
+        res = pic_rule(obs, forms, [int(seed), *rng_key], dates)
+        rows_, lag = spaced_days(dates, obs, forms, np.random.default_rng([int(seed), *rng_key, 1]))
+        kept_, best_, thr_, steps_ = pic_rule(obs[rows_], {f: v[rows_] for f, v in forms.items()},
+                                              [int(seed), *rng_key, 2], dates[rows_])[PIC_RULE]
+        res[PIC_SPACED] = (kept_, best_, thr_, json.dumps({"dependence_lag": lag, "samples": int(len(rows_)),
+                                                           "steps": json.loads(steps_)}))
+    else:
+        res = apply_rules(dates, obs, forms, seed, p05)
     for rule, (kept, best, thr, note) in res.items():
         rows.append({"rule": rule, "kept": None if kept is None else ";".join(kept),
                      "members": None if kept is None else ";".join(sorted(members & set(kept))),
@@ -199,7 +233,7 @@ def summary(table, runs):
     two near-copies, and keeps the composite while dropping one of its parts. The performance rules are scored
     on STRUCTURES, pic on PIC_STRUCTURES."""
     d = table[table.error.isna()].copy()
-    d = d[(d.rule.isin(RULES) & d.structure.isin(STRUCTURES)) | ((d.rule == PIC_RULE) & d.structure.isin(PIC_STRUCTURES))]
+    d = d[(d.rule.isin(RULES) & d.structure.isin(STRUCTURES)) | (d.rule.isin(PIC_RULES) & d.structure.isin(PIC_STRUCTURES))]
     d["basin"] = d.basin.astype(str).str.zfill(8)
     # fillna before astype: from pandas 3, astype(str) keeps a missing value missing (the all-null structure's)
     first = runs.drop_duplicates(KEY).set_index(KEY)

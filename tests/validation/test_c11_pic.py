@@ -103,3 +103,20 @@ def test_the_c_and_numpy_kernel_sums_agree():
     assert np.max(np.abs(c - P._numpy_log_sums(u, lam)[:-1])) < 1e-9
     last = lib.row_log_sum(u.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), 700, 3, lam, 699)
     assert abs(last - P._numpy_log_sums(u, lam)[-1]) < 1e-9
+
+
+def test_given_predictors_stay_in_z_and_a_candidate_carrying_only_them_is_not_selected():
+    """Predictors identified beforehand (Sharma and Mehrotra, 2014, paragraph 10) are never selected. A candidate
+    that depends on the response only through them adds nothing given them: without them it is selected, with
+    them it is not, and a candidate with its own information still is."""
+    rng = np.random.default_rng(3)
+    n = 400
+    phase = np.column_stack([np.sin(2 * np.pi * np.arange(n) / 50), np.cos(2 * np.pi * np.arange(n) / 50)])
+    s, w = phase[:, 0], rng.normal(size=n)
+    x = s + w + 0.3 * rng.normal(size=n)
+    seasonal = s + 0.3 * rng.normal(size=n)          # carries only the season
+    own = w + 0.3 * rng.normal(size=n)               # carries information the season does not
+    without, _ = P.stepwise(x, {"seasonal": seasonal}, np.random.default_rng(1))
+    given, trace = P.stepwise(x, {"seasonal": seasonal, "own": own}, np.random.default_rng(1), given=phase)
+    assert without == ["seasonal"]
+    assert given == ["own"] and trace[-1]["best"] == "seasonal" and not trace[-1]["added"]
