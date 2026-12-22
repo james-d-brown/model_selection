@@ -229,7 +229,7 @@ def _names(cell):
 
 
 def summary(table, runs):
-    """One row per structure, rule and basin (and 'all' basins): realizations with a set, realizations excluded
+    """One row per record length, structure, rule and basin (and 'all' basins): realizations with a set, realizations excluded
     (the rule's published data requirements not met), and the rates at which the rule returns a correct set,
     keeps every member, drops a member, keeps a formulation that adds nothing given the members, keeps both of
     two near-copies, and keeps the composite while dropping one of its parts. The performance rules are scored
@@ -243,21 +243,23 @@ def summary(table, runs):
     sets = ({k: [set(x) for x in json.loads(v)] for k, v in first["correct_sets"].dropna().astype(str).items()}
             if "correct_sets" in first else {})
     rows = []
-    groups = list(d.groupby(["structure", "rule", "basin"])) + [((s, r, "all"), g) for (s, r), g in
-                                                                d.groupby(["structure", "rule"])]
-    for (st, rule, b), g in groups:
+    d["years"] = d.years.astype(int)
+    groups = list(d.groupby(["years", "structure", "rule", "basin"])) + [((y, s, r, "all"), g) for (y, s, r), g in
+                                                                         d.groupby(["years", "structure", "rule"])]
+    for (years, st, rule, b), g in groups:
         none = g.note.astype(str).str.startswith("no set")
         excluded = int(none.sum())
         g = g[~none]
         n = len(g)
         if n == 0:
-            rows.append({"structure": st, "rule": rule, "basin": b, "realizations": 0, "excluded": excluded})
+            rows.append({"years": years, "structure": st, "rule": rule, "basin": b, "realizations": 0,
+                         "excluded": excluded})
             continue
         keys = [tuple(r[k] for k in KEY) for _, r in g.iterrows()]
         members = [_names(mem.get(k, "")) for k in keys]
         kept = [_names(k) for k in g.kept]
         correct = [any(k == s for s in sets[key]) for key, k in zip(keys, kept) if key in sets]
-        row = {"structure": st, "rule": rule, "basin": b, "realizations": n, "excluded": excluded,
+        row = {"years": years, "structure": st, "rule": rule, "basin": b, "realizations": n, "excluded": excluded,
                "correct_set": float(np.mean(correct)) if correct else None,
                "keeps_every_member": float(np.mean([m <= k for m, k in zip(members, kept)])) if any(members) else None,
                "drops_a_member": float(np.mean([bool(m - k) for m, k in zip(members, kept)])) if any(members) else None,

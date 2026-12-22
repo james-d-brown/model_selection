@@ -308,7 +308,7 @@ def _usable(table):
 
 
 def summary(table):
-    """One row per structure, basin, mode and step: a bracket on the share of members recovered, conditional
+    """One row per record length, structure, basin, mode and step: a bracket on the share of members recovered, conditional
     on the method's own estimates, and the counts behind it. recovered_lower: members found (selected, or
     carried by a formulation of an equally correct set: composites, B in their place) over all members.
     recovered_upper: the same over the members not judged immaterial by the method (materiality; a miss
@@ -319,12 +319,12 @@ def summary(table):
     the deciding round found."""
     d = _usable(table)
     rows = []
-    for (st, b, m, step), g in d.groupby(["structure", "basin", "mode", "step"]):
+    for (years, st, b, m, step), g in d.groupby(["years", "structure", "basin", "mode", "step"]):
         miss = g[g.outcome == "missed"]
         found = int(g.outcome.isin(["selected", "substituted"]).sum())
         immaterial = int(((g.outcome == "missed") & (g.material == "no")).sum())
         addressable = miss[(miss.reason == "not significant") & (miss.effect >= miss.floor)]
-        rows.append({"structure": st, "basin": b, "mode": m, "step": step, "runs": g.seed.nunique(),
+        rows.append({"years": years, "structure": st, "basin": b, "mode": m, "step": step, "runs": g.seed.nunique(),
                      "members": len(g),
                      "recovered_lower": found / len(g) if len(g) else None,
                      "recovered_upper": found / (len(g) - immaterial) if len(g) > immaterial else None,

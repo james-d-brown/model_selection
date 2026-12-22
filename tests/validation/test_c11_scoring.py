@@ -155,11 +155,30 @@ def test_the_share_recovered_is_of_the_closest_correct_set():
 def test_commission_is_tabulated_against_recovery_by_cell():
     import pandas as pd
     from validation.c11.scoring import commission_by_recovery
-    cell = {"basin": "B", "structure": "fractional", "mode": "censored", "step": "0"}
+    cell = {"basin": "B", "years": "20", "structure": "fractional", "mode": "censored", "step": "0"}
     df = pd.DataFrame([{**cell, "recovered": 1.0, "any_round_commission": "nonlinear:R1"},
                        {**cell, "recovered": 2 / 3, "any_round_commission": ""},
                        {**cell, "recovered": 1 / 3, "any_round_commission": None},
-                       {**cell, "structure": "all_null", "recovered": None, "any_round_commission": "linear:N1"}])
+                       {**cell, "structure": "all_null", "recovered": None, "any_round_commission": "linear:N1"},
+                       {**cell, "years": "0", "recovered": 1.0, "any_round_commission": "linear:R1"}])
     t = commission_by_recovery(df)
-    assert len(t) == 1 and t.runs.iloc[0] == 3 and t.commissions.iloc[0] == 1
+    assert len(t) == 2 and set(t.years) == {"0", "20"}          # record lengths are never pooled
+    t = t[t.years == "20"]
+    assert t.runs.iloc[0] == 3 and t.commissions.iloc[0] == 1
     assert abs(t.recovered.iloc[0] - 2 / 3) < 1e-12 and t.lower.iloc[0] < 1 / 3 < t.upper.iloc[0]
+
+
+def test_the_text_summaries_report_each_record_length_separately():
+    import io
+    import contextlib
+    import pandas as pd
+    from validation.c11 import semi_synthetic as S
+    row = {"basin": "B", "seed": 1, "mode": "uncensored", "structure": "one_informative", "step": 0, "error": None,
+           "correct_set": True, "false_selections": "", "missed": "", "committed_tier": "linear", "selected": "F1"}
+    df = pd.DataFrame([{**row, "years": 20}, {**row, "years": 0}, {**row, "years": 0, "seed": 2}])
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        S.summarize(df)
+    text = buf.getvalue()
+    assert "Record: 20-year records" in text and "Record: the full record" in text
+    assert "(1 runs)" in text and "(2 runs)" in text

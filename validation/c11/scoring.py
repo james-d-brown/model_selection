@@ -235,9 +235,22 @@ def _mean_text(g: pd.DataFrame) -> str:
     return f"{r.mean():.2f}" if r.notna().any() else "-"
 
 
+def record_label(years) -> str:
+    """The record length as the reports name it: 'N-year records', or 'the full record' for 0."""
+    return f"{int(years)}-year records" if int(years) else "the full record"
+
+
 def summarize(df: pd.DataFrame, alpha: float = 0.05) -> str:
     """The rates, pooled and by basin, structure and mode: forward commission by tier (with C11's pass rule
-    on the linear tier, indicative at these counts), backward commission, and the final sets."""
+    on the linear tier, indicative at these counts), backward commission, and the final sets. One block per
+    record length: the lengths are never pooled."""
+    if df.empty:
+        return "no runs\n"
+    return "\n".join(f"Record: {record_label(y)}\n" + _summarize_one(g, alpha)
+                      for y, g in df.groupby(df.years.astype(int)))
+
+
+def _summarize_one(df: pd.DataFrame, alpha: float = 0.05) -> str:
     lines = []
     if df.empty:
         return "no runs\n"
@@ -377,17 +390,17 @@ STRUCTURE_COLOURS = {"one_informative": "#257de0", "fractional": "#f47230", "com
 
 
 def commission_by_recovery(df: pd.DataFrame) -> pd.DataFrame:
-    """One row per basin, structure, mode and step with members: runs, the mean share of the correct set
+    """One row per record length, basin, structure, mode and step with members: runs, the mean share of the correct set
     recovered, and the share of runs with a commission in any round (redundant_acceptances), with its exact
     95% bounds."""
     d = df.copy()
     d["recovered"] = pd.to_numeric(d.get("recovered"), errors="coerce")
     d = d[d.recovered.notna()]
     rows = []
-    for (b, st, m, step), g in d.groupby(["basin", "structure", "mode", "step"]):
+    for (years, b, st, m, step), g in d.groupby(["years", "basin", "structure", "mode", "step"]):
         k = int(g.any_round_commission.fillna("").astype(str).str.len().gt(0).sum())
         lo, hi = _bounds(k, len(g))
-        rows.append({"basin": b, "structure": st, "mode": m, "step": step, "runs": len(g),
+        rows.append({"years": years, "basin": b, "structure": st, "mode": m, "step": step, "runs": len(g),
                      "recovered": float(g.recovered.mean()), "commissions": k, "commission_rate": k / len(g),
                      "lower": lo, "upper": hi})
     return pd.DataFrame(rows)

@@ -160,6 +160,12 @@ def run_task(task):
     return row
 
 
+def record_label(years) -> str:
+    """The record length as the reports name it: 'N-year records', or 'the full record' for 0."""
+    y = int(years) if str(years) not in ("", "nan", "None") else 0
+    return f"{y}-year records" if y else "the full record"
+
+
 def near_copy_summary(df):
     """C5 on the semi-synthetic near-copies, by step (the copy's own error size): the share of runs where
     the original is kept without the copy, the copy without the original, both, and the method reports the
@@ -181,6 +187,13 @@ def near_copy_summary(df):
 
 
 def summarize(df):
+    """The final sets by structure and mode, one block per record length (the lengths are never pooled)."""
+    for years, g in df.groupby(df.years.astype(int)):
+        print(f"Record: {record_label(years)}")
+        _summarize_one(g)
+
+
+def _summarize_one(df):
     err = df[df.error.notna()]
     if len(err):
         print(f"{len(err)} failed; first: {err.iloc[0]['error']}")
