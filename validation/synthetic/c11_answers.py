@@ -3321,7 +3321,8 @@ def near_copy_answers(par, copy_sd: float, h: float = 0.02, n_y: int = 32, n_zet
     x_f, w_f = C._measure()
     A = {k: float(w_f @ T.mean(k, x_f) ** 2) for k in L.comps}
     t, wt = _gl01(n_y)
-    yq = np.interp(t, L.Fy, L.ys)
+    t, wt = 1 - (1 - t) ** 3, wt * 3 * (1 - t) ** 2     # nodes gathered in the upper tail, where the local
+    yq = np.interp(t, L.Fy, L.ys)                         # variance grows
     z, wz = np.polynomial.hermite_e.hermegauss(n_zeta)
     wz = wz / wz.sum()
     _, px, vx = L.lat["inter"]
@@ -3416,6 +3417,176 @@ def near_copy_free_form(par, copy_sd: float, h: float = 0.02, n_nodes: int = 8, 
     fit = (lambda v: float(v[0])) if rn == 1 else \
         (lambda v: float(np.mean(np.polynomial.chebyshev.Chebyshev.fit(xs, v, rn - 1, domain=[a_, b_])(rho_d))))
     return {k: fit(v) for k, v in out.items()}
+
+
+# ------------------------------------------------------------------ the near-copy, censored: nonlinear tier
+#
+# For a conditioning set K made of the copy (uncensored) and some specialists (uncensored), with the other
+# specialists censored: share = E[(M1 - M0)^2] / E[(O* - M0)^2], M0 = E[O* | K, d], M1 = E[O* | K, outside*, d].
+# Each day, the base set's conditional mean of O* is computed on a grid of states for each specialist: its value at
+# a node, at its threshold (its below-posterior), or unobserved (its prior); Mt[s, i, b] (n + 2 states each). Given
+# the copy, S_i's state is a mixture over its posterior given the copy (a narrow local grid, interpolated linearly
+# along the node axis). Squares over the specialists other than S_i are integrated exactly through the hat
+# functions' Gram matrices (truncated above the threshold for a censored member's value states, plus the mass at
+# the threshold); S_i's true value and the copy's error are integrated by quadrature, split at S_i's threshold,
+# over terms that are local in S_i. E[M0^2] = E[M_K,i^2] (Gram, exact) - E[Var(M_K,i(Y_i) | copy, K)] (local).
+
+def near_copy_censored_nonlinear(par, copy_sd: float, K_members=("fast", "base"), h: float = 0.02,
+                                 n_grid: int = 32, n_band: int = 12, n_y: int = 12, n_zeta: int = 8,
+                                 n_days: int = 12, quantile: float = CENSORING_QUANTILE, days=None,
+                                 raw: bool = False):
+    """The nonlinear share of the censored specialists not in K (S_i always among them), given the copy, the
+    specialists in K_members (uncensored) and the time of year."""
+    _require_no_floor(par)
+    T = _SharedTables(par, h, step=h / 2)
+    L = T.L
+    C = _Censored(par, L)
+    comps = list(L.comps)                                  # fast, inter, base
+    sd = par["obs_sd"] / 2.0
+    sa, mua = copy_sd / 2.0, -copy_sd ** 2 / 4.0
+    thr = censoring_thresholds(par, L, quantile)
+    days = _days(n_days) if days is None else np.asarray(days)
+    x_f, w_f = C._measure()
+    nodes = _grid_nodes(L, n_grid)
+    if n_band:
+        co = np.concatenate([(thr["S"] - par["m"]) / par["s"], (thr["O"] - par["m"]) / par["s"]])
+        nodes = np.unique(np.clip(np.concatenate([nodes, np.linspace(co.min() - 0.3, co.max() + 0.3, n_band)]),
+                                  nodes[0], nodes[-1]))
+    n = len(nodes)
+    Gfull = _gram(nodes, x_f, w_f)
+    u1 = Gfull.sum(axis=1)
+    lo, hi = _sum_range(L, h)
+    n_abs = np.arange(lo, hi + 1)
+    Gp = {c: [_place(*L.posterior(c, y), h) for y in nodes] for c in comps}
+    Pp = {c: _place(L.lat[c][1], L.lat[c][2], h) for c in comps}
+    zq, wzq = np.polynomial.hermite_e.hermegauss(n_zeta)
+    wzq = wzq / wzq.sum()
+    outside = [c for c in comps if c not in K_members]
+    num_t = den_t = 0.0
+    for d in days:
+        m, s_ = par["m"][d], par["s"][d]
+        rho, tau = m / s_, thr["O"] / s_
+        c = (thr["S"] - m) / s_
+        Fc = L.FY_exact(c)
+        A_ = np.maximum(rho + n_abs * h, 1e-300)
+        za = (np.log(tau / A_) + sd * sd / 2) / sd
+        phi = tau * norm.cdf(za) + A_ * norm.cdf(sd - za)
+        EO, EO2 = _censored_moments(w_f, x_f, rho, tau, sd)
+        # the states of each specialist: n node posteriors, its below-posterior, its prior
+        states = {}
+        for k in comps:
+            bl = C.below(k, c)
+            states[k] = Gp[k] + [_place(*bl, h) if bl is not None else Pp[k], Pp[k]]
+        ns = n + 2
+        PhiB = [(o, np.correlate(phi, g, mode="valid")) for o, g in states["base"]]
+        Mt = np.zeros((ns, ns, ns))
+        for a_, (oa, ga) in enumerate(states["fast"]):
+            for b_, (ob, gb) in enumerate(states["inter"]):
+                gab, oab = np.convolve(ga, gb), oa + ob
+                for k_, (ok, cor) in enumerate(PhiB):
+                    st = oab + ok - lo
+                    Mt[a_, b_, k_] = float(gab @ cor[st:st + gab.size])
+        BEL, PRI = n, n + 1
+        # E[O*^2 | Y] on the value nodes, for E[Var(O* | Y)] (a bounded local quantity, integrated linearly)
+        phi2 = tau ** 2 * norm.cdf(za) + A_ ** 2 * np.exp(sd * sd) * norm.cdf(2 * sd - za)
+        Phi2B = [(o, np.correlate(phi2, g, mode="valid")) for o, g in states["base"][:n]]
+        EVar = 0.0
+        for a_, (oa, ga) in enumerate(states["fast"][:n]):
+            for b_, (ob, gb) in enumerate(states["inter"][:n]):
+                gab, oab = np.convolve(ga, gb), oa + ob
+                for k_, (ok, cor) in enumerate(Phi2B):
+                    st = oab + ok - lo
+                    v2 = float(gab @ cor[st:st + gab.size]) - Mt[a_, b_, k_] ** 2
+                    EVar += u1[a_] * u1[b_] * u1[k_] * v2
+        # Gram matrices for the other specialists: a conditioning member (value nodes, full), a censored one (value
+        # nodes above the threshold, plus the mass Fc at its below state)
+        xa, wa = _above(L.ys, L.Fy, c, 1, L.FY_exact)
+        Gab = _gram(nodes, xa, wa)
+
+        def quad(D, axes_kind):
+            """E over the other specialists of D^2, D indexed [s_state, b_state] (ns x ns)."""
+            # build for each of fast/base a (ns x ns) Gram over states
+            Gs = []
+            for kind in axes_kind:
+                G = np.zeros((ns, ns))
+                if kind == "K":
+                    G[:n, :n] = Gfull
+                elif kind == "out":
+                    G[:n, :n] = Gab
+                    G[BEL, BEL] = Fc
+                Gs.append(G)
+            return float(np.einsum("ab,ac,bd,cd->", D, Gs[0], Gs[1], D))
+
+        kinds = ["K" if k in K_members else "out" for k in ("fast", "base")]
+        # M0 states for fast/base: value nodes if in K, prior if outside
+        num = 0.0
+        locvar = 0.0
+        dev = 0.0
+        for part, (plo, phi_) in (("below", (0.0, Fc)), ("above", (Fc, 1.0))):
+            if phi_ <= plo:
+                continue
+            t, wt = _gl01(n_y)
+            if part == "above":                                # gathered in the upper tail
+                t, wt = 1 - (1 - t) ** 3, wt * 3 * (1 - t) ** 2
+            uq = plo + (phi_ - plo) * t
+            wq_ = wt * (phi_ - plo)
+            for yv_u, wy in zip(uq, wq_):
+                yi = float(np.interp(yv_u, L.Fy, L.ys))
+                for zz, wz_ in zip(zq, wzq):
+                    u = np.log(rho + yi) + mua + sa * zz
+                    yg, pg = _copy_posterior_y(T, rho, u, sa, mua)
+                    R = _interp_matrix(nodes, yg)              # (len(yg), n)
+                    r0 = pg @ R                                 # M0's weights along S_i's node axis
+                    if part == "above":
+                        r1 = _interp_matrix(nodes, np.array([yi]))[0]
+                    else:
+                        kb = yg <= c
+                        pb = pg * kb
+                        r1 = (pb @ R) / pb.sum() if pb.sum() > 0 else r0
+                    # M1 and M0 over the (fast, base) states
+                    M1 = np.einsum("aib,i->ab", Mt[:, :n, :], r1)
+                    M0full = np.einsum("aib,i->ab", Mt[:, :n, :], r0)
+                    M0 = M0full.copy()
+                    for ax, k in enumerate(("fast", "base")):
+                        if k not in K_members:                  # M0 has that specialist at its prior
+                            M0 = np.take(M0, [PRI], axis=ax).repeat(ns, axis=ax)
+                    D = M1 - M0
+                    num += wy * wz_ * quad(D, kinds)
+                    # E[(M_full - M0)^2]: S_i at its true value, the outside members at their values
+                    Df = np.einsum("aib,i->ab", Mt[:, :n, :], _interp_matrix(nodes, np.array([yi]))[0]) - M0
+                    dev += wy * wz_ * quad(Df, ["K", "K"])
+                    # local variance of M_K,i over S_i's posterior given the copy, for E[M0^2]
+                    Mk = Mt[:, :n, :].copy()
+                    for ax, k in enumerate(("fast", "base")):
+                        if k not in K_members:
+                            Mk = np.take(Mk, [PRI], axis=0 if ax == 0 else 2).repeat(ns, axis=0 if ax == 0 else 2)
+                    vals = np.einsum("aib,gi->gab", Mk, R)          # (len(yg), ns, ns)
+                    mean_ = np.einsum("g,gab->ab", pg, vals)
+                    var_ = np.einsum("g,gab->ab", pg, (vals - mean_) ** 2)
+                    Gs = [np.pad(Gfull, ((0, 2), (0, 2))) if kk == "K" else np.zeros((ns, ns)) for kk in kinds]
+                    for ax, kk in enumerate(kinds):
+                        if kk != "K":
+                            Gs[ax][PRI, PRI] = 1.0
+                    u_s = Gs[0].sum(axis=1)
+                    u_b = Gs[1].sum(axis=1)
+                    locvar += wy * wz_ * float(u_s @ var_ @ u_b)
+        # E[M_K,i^2] exactly: Gram along S_i and the conditioning members, the outside members at their priors
+        Mk = Mt[:, :n, :]
+        sel = []
+        for ax, k in enumerate(("fast", "base")):
+            if k in K_members:
+                sel.append(slice(0, n))
+            else:
+                sel.append([PRI])
+        Mk = Mk[sel[0]][:, :, sel[1]]                          # (ns_s', n, ns_b')
+        Gs_ = Gfull if "fast" in K_members else np.ones((1, 1))
+        Gb_ = Gfull if "base" in K_members else np.ones((1, 1))
+        # E[(O* - M0)^2] = E[Var(O* | Y)] + E[(M_full - M0)^2]: no difference of large second moments
+        num_t += s_ * s_ * num
+        den_t += s_ * s_ * (EVar + dev)
+    if raw:
+        return {"num": num_t, "den": den_t}
+    return float(num_t / den_t)
 
 if __name__ == "__main__":
     import argparse

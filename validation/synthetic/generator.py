@@ -522,15 +522,54 @@ def bartlett_se(rho, n_lags, n=None):
     return out
 
 
+def _canonical(f: str) -> bytes:
+    """A file's content in a canonical form: JSON loaded and dumped with sorted keys, CSV read as rows of stripped
+    cells. Independent of line endings, whitespace and key order, so the same data gives the same bytes on every
+    machine and checkout."""
+    import csv
+    if f.endswith(".json"):
+        with open(f) as fh:
+            return json.dumps(json.load(fh), sort_keys=True, separators=(",", ":")).encode()
+    with open(f, newline="") as fh:
+        return "\n".join(",".join(c.strip() for c in row) for row in csv.reader(fh) if row).encode()
+
+
 def data_stamp(path: str = DATA) -> str:
-    """The SHA-256 of the statistics and the component shares: the fitted parts' cache is valid for these
-    contents. A content hash, not a modification time, so the cache survives copies and checkouts."""
+    """The SHA-256 of the statistics and the component shares, in canonical form (_canonical): the fitted parts'
+    cache is valid for this content. A hash of the content, not of the files' bytes or modification times, so the
+    cache holds across copies, checkouts and platforms."""
     import hashlib
     h = hashlib.sha256()
     for f in (path, ROLE_SHARES):
-        with open(f, "rb") as fh:
-            h.update(fh.read())
+        h.update(_canonical(f))
+        h.update(b"\0")
     return h.hexdigest()
+
+
+def record_stamp(path: str = DATA) -> str:
+    """One-off migration of fitted_parts.json to the content stamp, without refitting (python -m
+    validation.synthetic.generator --stamp): done only if the committed parts match these files under the earlier
+    stamp (their raw bytes on this machine, or those bytes with CRLF as LF). Returns what it did."""
+    import hashlib
+    cache = os.path.join(os.path.dirname(path), "fitted_parts.json")
+    with open(cache) as fh:
+        saved = json.load(fh)
+    new = data_stamp(path)
+    if saved.get("stamp") == new:
+        return "already in the new form"
+    earlier = []
+    for norm in (lambda b: b, lambda b: b.replace(b"\r\n", b"\n")):
+        h = hashlib.sha256()
+        for f in (path, ROLE_SHARES):
+            with open(f, "rb") as fh:
+                h.update(norm(fh.read()))
+        earlier.append(h.hexdigest())
+    if saved.get("stamp") not in earlier:
+        return "fitted_parts.json does not match these files: not restamped (refit with --refit)"
+    saved["stamp"] = new
+    with open(cache, "w") as fh:
+        json.dump(saved, fh, indent=1)
+    return "restamped"
 
 
 def load_types(path: str = DATA, fit: bool = True) -> dict[str, BasinType]:
@@ -550,27 +589,16 @@ def load_types(path: str = DATA, fit: bool = True) -> dict[str, BasinType]:
         bt.comp_skew = component_skews(g)
         out[g] = assign_roles(bt, next(c for c in COMPONENTS if c in bt.roles))   # default roles
     if fit:
-        # The fitted parts are kept next to the statistics and refitted when the statistics change.
+        # The fitted parts are a committed input (fitted_parts.json, next to the statistics): loading never refits.
+        # If they do not belong to these statistics, loading stops; refitting is explicit (refit_parts, --refit).
         cache = os.path.join(os.path.dirname(path), "fitted_parts.json")
-        stamp = data_stamp(path)                   # refitted when either file's content changes
-        saved = None
-        if os.path.exists(cache):
-            with open(cache) as fh:
-                saved = json.load(fh)
-            if saved.get("stamp") != stamp:
-                saved = None
-        if saved is not None and saved.get("version") != FIT_VERSION:
-            saved = None
-        if saved is None:
-            saved = {"stamp": stamp, "version": FIT_VERSION}
-            for g, bt in out.items():
-                fit_dynamics(bt)                   # lambda from the basin's skewness (a start if censored)
-                rec = dict(dyn_shares=bt.dyn_shares, scales=bt.scales, acf_rms=bt.acf_rms)
-                if bt.zero_share > 0:
-                    rec["censored"] = fit_censored(bt)
-                saved[g] = rec
-            with open(cache, "w") as fh:
-                json.dump(saved, fh, indent=1)
+        if not os.path.exists(cache):
+            raise RuntimeError(f"{cache} not found: run python -m validation.synthetic.generator --refit")
+        with open(cache) as fh:
+            saved = json.load(fh)
+        if saved.get("stamp") != data_stamp(path) or saved.get("version") != FIT_VERSION:
+            raise RuntimeError(f"{cache} does not belong to the current statistics or fit version: run python -m "
+                               "validation.synthetic.generator --refit, and commit the result")
         for g, bt in out.items():
             bt.dyn_shares, bt.scales, bt.acf_rms = saved[g]["dyn_shares"], saved[g]["scales"], saved[g]["acf_rms"]
             c = saved[g].get("censored")
@@ -578,6 +606,23 @@ def load_types(path: str = DATA, fit: bool = True) -> dict[str, BasinType]:
                 bt.dyn_shares, bt.scales, bt.k_scale = c["dyn_shares"], c["scales"], c["k_scale"]
                 bt.m_day, bt.s_day, bt.censored_fit = np.asarray(c["m_day"]), np.asarray(c["s_day"]), c
     return out
+
+
+def refit_parts(path: str = DATA) -> str:
+    """Fit every basin's dynamics (and censored fit) to the statistics and write fitted_parts.json: the only way the
+    fitted parts change. Commit the result."""
+    out = load_types(path, fit=False)
+    saved = {"stamp": data_stamp(path), "version": FIT_VERSION}
+    for g, bt in out.items():
+        fit_dynamics(bt)                       # lambda from the basin's skewness (a start if censored)
+        rec = dict(dyn_shares=bt.dyn_shares, scales=bt.scales, acf_rms=bt.acf_rms)
+        if bt.zero_share > 0:
+            rec["censored"] = fit_censored(bt)
+        saved[g] = rec
+    cache = os.path.join(os.path.dirname(path), "fitted_parts.json")
+    with open(cache, "w") as fh:
+        json.dump(saved, fh, indent=1)
+    return cache
 
 
 def seasonal_design(days: np.ndarray, n_coefs: int) -> np.ndarray:
@@ -694,3 +739,13 @@ def generate(bt: BasinType, dates: pd.DatetimeIndex, rng, loss: float | None = N
     w = np.exp(sd * ar1(rng, n, -1.0 / np.log(bt.obs_log_lag1)) - sd * sd / 2.0)
     out = {"m": m, "s": s, **{f"c_{p}": s * U[p] for p in PARTS}, "a_star": a_star, "a": a, "w": w, "o": a * w}
     return pd.DataFrame(out, index=dates).assign(loss=L)
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser(description="The fitted parts of the synthetic generator (fitted_parts.json).")
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("--refit", action="store_true", help="refit every basin's parts and write fitted_parts.json")
+    g.add_argument("--stamp", action="store_true", help="one-off: record the content stamp for the committed parts")
+    a = ap.parse_args()
+    print(f"wrote {refit_parts()}" if a.refit else record_stamp())

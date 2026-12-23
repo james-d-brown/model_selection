@@ -1,5 +1,6 @@
 """Known answers for C11's omission test (validation.synthetic.c11_answers): exact results the lattice must
 reproduce, its bounds, its refinement, and its independence of the selection method."""
+import os
 import subprocess
 import sys
 
@@ -252,3 +253,47 @@ def test_two_independent_censored_calculations_agree_when_the_shared_error_vanis
     assert abs(c["linear"]["inter"] / b["linear"]["inter"] - 1) < 0.01
     assert abs(c["nonlinear"]["base"] / b["nonlinear"]["base"] - 1) < 0.06
     assert abs(c["linear"]["base"] - b["linear"]["base"]) < 5e-4
+
+
+def test_the_near_copy_answers_reach_their_limits():
+    # a vanishing copy error: S_i adds nothing given the copy, and the joint answer is S_s's own (base set)
+    par = K.basin("03140000")
+    r = K.near_copy_answers(par, 1e-6, n_y=12, n_zeta=6, rho_nodes=1)
+    assert r["linear"]["K1"] < 1e-9 and r["nonlinear"]["K1"] < 1e-9
+    assert abs(r["linear"]["K2"] - K.linear_base(par)["fast"]) < 5e-5
+    ff = K.near_copy_free_form(par, 1e-6, n_nodes=5, n_zeta=3, rho_nodes=1)
+    assert ff["K1"] < 1e-6 and abs(ff["K2"] / 0.0057 - 1) < 0.1
+
+
+def test_the_censored_near_copy_nonlinear_answer_reaches_the_uncensored_one():
+    # two routines written separately: censored at a vanishing quantile against the uncensored exact one, one day
+    par = K.basin("03140000")
+    p1 = dict(par, m=par["m"][[0]], s=par["s"][[0]])
+    ref = K.near_copy_answers(p1, 0.047372, n_y=32, n_zeta=8, rho_nodes=1)["nonlinear"]["K2"]
+    v = K.near_copy_censored_nonlinear(par, 0.047372, ("base",), days=[0], quantile=1e-6, n_grid=44, n_band=0,
+                                       n_y=16, n_zeta=8)
+    assert abs(v / ref - 1) < 0.03
+
+
+def test_the_fitted_parts_stamp_depends_on_the_content_not_on_line_endings(tmp_path, monkeypatch):
+    from validation.synthetic import generator as G
+    a, c = tmp_path / "basin_stats.json", tmp_path / "shares.csv"
+    a.write_bytes(open(G.DATA, "rb").read().replace(b"\n", b"\r\n"))
+    c.write_bytes(open(G.ROLE_SHARES, "rb").read().replace(b"\n", b"\r\n"))
+    ref = G.data_stamp(G.DATA)
+    monkeypatch.setattr(G, "ROLE_SHARES", str(c))
+    assert G.data_stamp(str(a)) == ref
+
+
+def test_loading_stops_rather_than_refits_when_the_fitted_parts_do_not_belong_to_the_statistics(tmp_path):
+    import json
+    import shutil
+    from validation.synthetic import generator as G
+    d = tmp_path / "data"
+    d.mkdir()
+    shutil.copy(G.DATA, d / "basin_stats.json")
+    parts = json.load(open(os.path.join(os.path.dirname(G.DATA), "fitted_parts.json")))
+    parts["stamp"] = "not these statistics"
+    (d / "fitted_parts.json").write_text(json.dumps(parts))
+    with pytest.raises(RuntimeError):
+        G.load_types(str(d / "basin_stats.json"))
