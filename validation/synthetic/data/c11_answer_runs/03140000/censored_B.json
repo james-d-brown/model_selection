@@ -1,0 +1,269 @@
+{
+ "gauge": "03140000",
+ "levels": [
+  {
+   "base_ff": {
+    "h": 0.02,
+    "n_nodes": 8,
+    "n_above": 8
+   },
+   "base_mt": {
+    "h": 0.02,
+    "n_grid": 48,
+    "n_band": 30
+   },
+   "B": {
+    "h": 0.02,
+    "n_nodes": 8,
+    "n_above": 8,
+    "n_grid": 40,
+    "n_band": 20,
+    "n_cgrid": 40
+   },
+   "parts_ff": {
+    "h": 0.02,
+    "n_nodes": 8,
+    "n_r": 12,
+    "n_theta": 16
+   },
+   "parts_mt": {
+    "h": 0.02,
+    "n_grid": 40,
+    "n_band": 20,
+    "n_rnodes": 48,
+    "n_rband": 20,
+    "n_theta": 16
+   }
+  },
+  {
+   "base_ff": {
+    "h": 0.01,
+    "n_nodes": 12,
+    "n_above": 12
+   },
+   "base_mt": {
+    "h": 0.01,
+    "n_grid": 64,
+    "n_band": 60
+   },
+   "B": {
+    "h": 0.01,
+    "n_nodes": 12,
+    "n_above": 12,
+    "n_grid": 64,
+    "n_band": 40,
+    "n_cgrid": 64
+   },
+   "parts_ff": {
+    "h": 0.01,
+    "n_nodes": 12,
+    "n_r": 16,
+    "n_theta": 24
+   },
+   "parts_mt": {
+    "h": 0.01,
+    "n_grid": 80,
+    "n_band": 40,
+    "n_rnodes": 96,
+    "n_rband": 40,
+    "n_theta": 24
+   }
+  }
+ ],
+ "thresholds": {
+  "O": 1.1756908168643947,
+  "S": 1.173902590847344,
+  "B": 1.2135786081902058
+ },
+ "answers": {
+  "free_form:B for fast:B": {
+   "values": [
+    0.0001196803853389921,
+    0.00013307960212440698
+   ],
+   "last_difference": 1.339921678541488e-05
+  },
+  "free_form:B for inter:B": {
+   "values": [
+    0.16056202720632617,
+    0.1609321437384402
+   ],
+   "last_difference": 0.0003701165321140232
+  },
+  "free_form:B for base:B": {
+   "values": [
+    0.0058080972728945515,
+    0.006352519899321565
+   ],
+   "last_difference": 0.0005444226264270137
+  },
+  "free_form:B for fast:inter": {
+   "values": [
+    0.09349309860460026,
+    0.09370145141977111
+   ],
+   "last_difference": 0.00020835281517085635
+  },
+  "free_form:B for fast:base": {
+   "values": [
+    0.002110447560603084,
+    0.0021998723923041677
+   ],
+   "last_difference": 8.942483170108371e-05
+  },
+  "free_form:B for inter:fast": {
+   "values": [
+    0.08827983690939449,
+    0.08848785926445152
+   ],
+   "last_difference": 0.0002080223550570276
+  },
+  "free_form:B for inter:base": {
+   "values": [
+    0.07994745337422174,
+    0.08002381323272766
+   ],
+   "last_difference": 7.63598585059172e-05
+  },
+  "free_form:B for base:fast": {
+   "values": [
+    0.004856457215708018,
+    0.004918723305737665
+   ],
+   "last_difference": 6.226609002964699e-05
+  },
+  "free_form:B for base:inter": {
+   "values": [
+    0.08132196524013925,
+    0.08161813974390185
+   ],
+   "last_difference": 0.00029617450376259735
+  },
+  "nonlinear:B for fast:B": {
+   "values": [
+    0.0011474770224889088,
+    0.0011115508275552726
+   ],
+   "last_difference": 3.592619493363622e-05
+  },
+  "nonlinear:B for inter:B": {
+   "values": [
+    0.897823367611728,
+    0.8982367398849247
+   ],
+   "last_difference": 0.00041337227319671044
+  },
+  "nonlinear:B for base:B": {
+   "values": [
+    0.08565113512607347,
+    0.0816852329529655
+   ],
+   "last_difference": 0.00396590217310798
+  },
+  "nonlinear:B for fast:inter": {
+   "values": [
+    0.9002126594438273,
+    0.8918325819539127
+   ],
+   "last_difference": 0.00838007748991465
+  },
+  "nonlinear:B for fast:base": {
+   "values": [
+    0.009432420479756962,
+    0.008868643836949295
+   ],
+   "last_difference": 0.0005637766428076667
+  },
+  "nonlinear:B for inter:fast": {
+   "values": [
+    0.8916059013716559,
+    0.8833308939868476
+   ],
+   "last_difference": 0.008275007384808242
+  },
+  "nonlinear:B for inter:base": {
+   "values": [
+    0.8967857183751186,
+    0.8868840355919997
+   ],
+   "last_difference": 0.00990168278311887
+  },
+  "nonlinear:B for base:fast": {
+   "values": [
+    0.035412285242422424,
+    0.03332391083001022
+   ],
+   "last_difference": 0.0020883744124122056
+  },
+  "nonlinear:B for base:inter": {
+   "values": [
+    0.9005983693924755,
+    0.8905823261963364
+   ],
+   "last_difference": 0.010016043196139135
+  },
+  "linear:B for fast:B": {
+   "values": [
+    0.0006699108717257377,
+    0.00011331500870578018
+   ],
+   "last_difference": 0.0005565958630199576
+  },
+  "linear:B for inter:B": {
+   "values": [
+    0.8365479471882582,
+    0.8346495662165896
+   ],
+   "last_difference": 0.0018983809716686117
+  },
+  "linear:B for base:B": {
+   "values": [
+    0.0036361895842845385,
+    0.002142904796980123
+   ],
+   "last_difference": 0.0014932847873044153
+  },
+  "linear:B for fast:inter": {
+   "values": [
+    0.8912477056352456,
+    0.8832506669256484
+   ],
+   "last_difference": 0.007997038709597226
+  },
+  "linear:B for fast:base": {
+   "values": [
+    0.0010197946647926789,
+    0.0004831497693481642
+   ],
+   "last_difference": 0.0005366448954445147
+  },
+  "linear:B for inter:fast": {
+   "values": [
+    0.8632271484737016,
+    0.8559107328900506
+   ],
+   "last_difference": 0.007316415583651037
+  },
+  "linear:B for inter:base": {
+   "values": [
+    0.8736307307031305,
+    0.8658621693085188
+   ],
+   "last_difference": 0.007768561394611684
+  },
+  "linear:B for base:fast": {
+   "values": [
+    0.0002543806147332192,
+    0.0006819242727259901
+   ],
+   "last_difference": 0.0004275436579927709
+  },
+  "linear:B for base:inter": {
+   "values": [
+    0.8808171998211934,
+    0.8710749267005018
+   ],
+   "last_difference": 0.009742273120691647
+  }
+ }
+}

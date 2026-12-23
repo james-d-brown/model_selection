@@ -9,7 +9,9 @@ calendar-day mean over the record) is removed, averaged over realizations.
 
 The FS structures set each additive error's size from these (fs_structures.additive_sd). Runs the model, so it
 runs in the container: python -m validation fs_sizes [--root ROOT] [--seeds N]; writes
-selection_output/small_scale_study/setup/fs_sizes.csv (one row per basin, the correlations as JSON).
+selection_output/small_scale_study/setup/fs_sizes.csv (one row per basin, the correlations as JSON). Copy it to
+validation/synthetic/data/fs_sizes.csv (a few lines of text, committed), which the FS runs and their known answers read,
+so that they run on any machine without setup.
 """
 from __future__ import annotations
 

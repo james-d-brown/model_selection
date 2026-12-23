@@ -5,8 +5,9 @@
 first round whose selected set carries all the information, the backward pass, and the final set
 (validation.c11.scoring reads the kept results).
 
-The sizes of the additive errors come from the semi-synthetic structures (fs_sizes.csv, python -m validation
-fs_sizes); the near-copy's error is 0.1 and 1 times the FS observations' measurement error (as the semi-synthetic
+The sizes of the additive errors come from the semi-synthetic structures (python -m validation fs_sizes writes
+them to setup/fs_sizes.csv; the copy in the repository, validation/synthetic/data/fs_sizes.csv, is what the runs read,
+so they need no setup); the near-copy's error is 0.1 and 1 times the FS observations' measurement error (as the semi-synthetic
 near-copy, NEAR_COPY_FRACTIONS). The record is the given number of complete water years of synthetic dates.
 
 Usage (in the container): python -m validation c11_fs [--years 20] [--first-seed 1] [--seeds 1] [--workers 3]
@@ -28,6 +29,8 @@ import warnings
 import pandas as pd
 
 from validation.c11.semi_synthetic import COLUMNS, KEY, ans_json, config, score
+
+SIZES_CSV = os.path.join(os.path.dirname(__file__), "data", "fs_sizes.csv")
 from validation.c11.structures import NEAR_COPY_FRACTIONS
 from validation.synthetic.fs_structures import STRUCTURES
 
@@ -101,11 +104,12 @@ def main(argv=None):
     ap.add_argument("--modes", nargs="+", default=["uncensored", "censored"])
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--threads", type=int, default=1)
+    ap.add_argument("--sizes", default=SIZES_CSV, help="the FS sizes (default: the repository's copy)")
     a = ap.parse_args(argv)
     p = paths(a.root)
-    sizes_csv = os.path.join(p["setup"], "fs_sizes.csv")
+    sizes_csv = a.sizes
     if not os.path.exists(sizes_csv):
-        raise SystemExit(f"{sizes_csv} not found: run python -m validation fs_sizes first")
+        raise SystemExit(f"{sizes_csv} not found: run python -m validation fs_sizes and copy its output there")
     sz = pd.read_csv(sizes_csv, dtype={"basin": str})
     sizes = {b.zfill(8): json.dumps({"fractional_rho": json.loads(f), "shared_rho": json.loads(s)})
              for b, f, s in zip(sz.basin, sz.fractional_rho, sz.shared_rho)}
