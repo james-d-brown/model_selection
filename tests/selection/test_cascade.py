@@ -291,3 +291,29 @@ def test_adjustment_floor_never_exceeds_the_acceptance_floor():
     finally:
         tiers.linear_specification_test = real_spec
     assert seen["floor"] == 0.02
+
+
+def test_cascade_start_validation():
+    with pytest.raises(ValueError, match="cascade_start"):
+        SelectionConfig(cascade_start="pdc")
+    with pytest.raises(ValueError, match="cascade_start applies only"):
+        SelectionConfig(measure="linear", cascade_start="nonlinear")
+    assert SelectionConfig().cascade_start == "linear"
+
+
+@pytest.mark.parametrize("start", ["nonlinear", "cmi"])
+def test_cascade_start_leaves_out_the_earlier_tiers(start):
+    """A cascade started in a later tier tries only that tier and those after it, and commits to one of them;
+    the informative candidate is selected."""
+    from model_selection.selection.stage import run_selection_stage
+    rng = np.random.default_rng(3)
+    n = 400
+    x = rng.normal(size=n)
+    sample = SelectionSample({"a": x, "b": rng.normal(size=n)}, x + 0.5 * rng.normal(size=n), np.arange(n), 1)
+    out = run_selection_stage(sample, SelectionConfig(cascade_start=start, n_permutations=99, n_jobs=1),
+                              AdequacyConfig(), False, np.random.default_rng(1))
+    later = ("nonlinear", "cmi") if start == "nonlinear" else ("cmi",)
+    assert out.attempted_tiers[0]["tier"] == start
+    assert {a["tier"] for a in out.attempted_tiers} <= set(later)
+    assert out.committed_tier in later
+    assert "a" in out.selection.selected

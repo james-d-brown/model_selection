@@ -76,6 +76,25 @@ class NonlinearResidualTest(ConditionalIndependenceTest):
     always use "regression". The smear is the method for a scalar time series
     (the pooled pathway); the event pathway sets "regression" for every event
     sample, whatever its number of components (selection.tiers.build_tier)."""
+    oracle = None
+    """Known conditional means, for validation on series built with them
+    (the oracle run; docs/methods.md, Pass criteria). None (the default) for the
+    method itself. Otherwise an object with
+        mode: "replace" or "measure"
+        conditional_distribution(X, conditioning, time_positions) -> (nodes, weights)
+    giving, at each sample, X's true conditional distribution (as the test
+    sees X, censored where X is) given the conditioning set and the time of
+    year, as values (n, q) with weights (n, q) summing to one in each row.
+    "replace": the acceptance test's statistic and resampled null use the
+    residual feature maps about the true conditional means in place of the
+    tier's regressions, which meets the tier's condition exactly; the effect
+    size (magnitude) keeps the regressions. "measure": the test is the
+    method's own, and the result records the regressions' inaccuracy against
+    the true means, on the scale of the tier's condition: the root mean
+    square of the difference of the feature maps' conditional means, for the
+    candidate and for the observations, and their product times sqrt(n).
+    Only scalar time series (not independent units) are supported."""
+
     def __init__(self, run_length: int = DEFAULT_RUN_LENGTH):
         self.run_length = run_length
         self._factors: dict[int, tuple[np.ndarray, np.ndarray, float]] = {}
@@ -109,12 +128,41 @@ class NonlinearResidualTest(ConditionalIndependenceTest):
         return cached[1]
 
     def _make_factor(self, X: np.ndarray) -> tuple:
-        """(factor, cap share)."""
+        """(factor, cap share), and the factor's row map when an oracle is
+        set (the same factor; FeatureRowMap)."""
+        if self.oracle is not None:
+            return feature_factor_with_cap(X, row_map=True)
         return feature_factor_with_cap(X)
 
     def _factor_cap(self, X: np.ndarray) -> float:
         cached = self._factors.get(id(X))
         return cached[2] if cached is not None and cached[0] is X else 0.0
+
+    def _row_map(self, X: np.ndarray):
+        self._factor(X)
+        cached = self._factors[id(X)]
+        if len(cached) < 4:                       # made before the oracle was set
+            cached = (X, *self._make_factor(X))
+            self._factors[id(X)] = cached
+        return cached[3]
+
+    def _oracle_residuals(self, X: np.ndarray, conditioning, time_positions):
+        """_residuals() with the true conditional means (oracle): (centred
+        residual coordinates of the feature map, residuals of the variable's
+        own standardized column, R^2 of that column)."""
+        L = self._factor(X)
+        rm = self._row_map(X)
+        nodes, weights = self.oracle.conditional_distribution(X, conditioning, time_positions)
+        nodes, weights = np.asarray(nodes, dtype=float), np.asarray(weights, dtype=float)
+        if nodes.shape != weights.shape or nodes.shape[0] != L.shape[0] \
+                or not np.allclose(weights.sum(axis=1), 1.0, atol=1e-9):
+            raise ValueError("the oracle's conditional distributions do not match the sample")
+        E = L - rm.expected(nodes, weights)
+        E_own = _own_residuals(X, np.sum(weights * nodes, axis=1))
+        own = standardize(X)
+        tss = float(np.sum(own ** 2))
+        r2_own = 1.0 - float(np.sum(E_own ** 2)) / tss if tss > 0 else 0.0
+        return E - E.mean(axis=0), E_own - E_own.mean(axis=0), r2_own
 
     def _prepare(self, variables: list, conditioning, time_positions, dependence_lag, period_starts=None) -> None:
         """Compute, in one parallel pool, every eigendecomposition the round
@@ -392,6 +440,22 @@ class NonlinearResidualTest(ConditionalIndependenceTest):
         norm_o = float(np.linalg.norm(E_o.T @ E_o)) if features else float(np.sqrt(np.sum(G_o ** 2)))
         from model_selection.parallel import batches, in_parallel_region, parallel_map, workers
         fitted = dict(zip(names, parallel_map(lambda nm: self._residuals(candidates[nm], regression), names)))
+        oracle_record = None
+        if self.oracle is not None:
+            if self.oracle.mode not in ("replace", "measure"):
+                raise ValueError(f"oracle mode must be 'replace' or 'measure' -- got {self.oracle.mode!r}")
+            known_o = self._oracle_residuals(obs, conditioning, time_positions)
+            known = {nm: self._oracle_residuals(candidates[nm], conditioning, time_positions) for nm in names}
+            rms = lambda A, B: float(np.sqrt(np.mean(np.sum((A - B) ** 2, axis=1))))
+            rms_o = rms(E_o, known_o[0])
+            rms_c = {nm: rms(fitted[nm][0], known[nm][0]) for nm in names}
+            oracle_record = {"mode": self.oracle.mode, "n": int(n), "rms_obs": rms_o, "rms_candidates": rms_c,
+                             "product_sqrt_n": {nm: float(rms_o * r * np.sqrt(n)) for nm, r in rms_c.items()}}
+            if self.oracle.mode == "replace":
+                E_o, own_o, r2_o = known_o
+                G_o = None if features else E_o @ E_o.T
+                norm_o = float(np.linalg.norm(E_o.T @ E_o)) if features else float(np.sqrt(np.sum(G_o ** 2)))
+                fitted = known
 
         from model_selection.statistics.significance.block_length import KroneckerTerms
 
@@ -430,6 +494,8 @@ class NonlinearResidualTest(ConditionalIndependenceTest):
         # Independent units (clusters of events) use the wild cluster restricted
         # bootstrap instead of multipliers on the products (below).
         units = resolved.independent_units
+        if units and self.oracle is not None:
+            raise ValueError("the oracle run supports scalar time series only, not independent units")
         # Independent units: the wild cluster restricted bootstrap draws its
         # signs through weight_chunks, from the generator's current state.
         start_state = rng.bit_generator.state
@@ -515,6 +581,8 @@ class NonlinearResidualTest(ConditionalIndependenceTest):
         dependence["feature_factor_cap_share"] = max(self._factor_cap(X) for X in [obs] + [candidates[nm] for nm in names])
         dependence.update({f"obs_{k}": v for k, v in self.censored_path(obs, regression).items()})
         dependence.update(cluster_record)
+        if oracle_record is not None:
+            dependence["oracle"] = oracle_record
         return JointTestResult(names, observed, null, diagnostics, block_length=block, dependence=dependence,
                                fixed_b=None if resolved.bandwidth_fraction is None else q)
 

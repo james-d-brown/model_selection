@@ -49,6 +49,17 @@ def between_levels_notes(selection, alpha: float) -> list[str]:
     return notes
 
 
+def _set_oracle(tiers, oracle) -> None:
+    """Give the nonlinear tier's acceptance test the oracle, if any. Only that
+    test: the tier's escalation test and the linear tier's comparison with
+    the nonlinear tier keep their own regressions."""
+    if oracle is None:
+        return
+    for tier in tiers:
+        if tier.name == "nonlinear":
+            tier.test.oracle = oracle
+
+
 def run_selection_stage(
         sample: SelectionSample,
         selection: SelectionConfig,
@@ -59,6 +70,7 @@ def run_selection_stage(
         plot_factory: AdequacyPlotFactory | None = None,
         label: str = "",
         events: bool = False,
+        oracle=None,
 ) -> SelectionOutcome:
     """Select formulations from `sample` according to selection.measure.
 
@@ -67,6 +79,8 @@ def run_selection_stage(
     tier_samples : per-tier replacement samples (subsampled long records).
     label : included in log messages.
     events : the samples are high-flow events (selection.tiers.build_tier).
+    oracle : known conditional means for the nonlinear tier's acceptance test,
+        in validation only (NonlinearResidualTest.oracle); None for the method.
     """
     from model_selection.parallel import set_workers
     from model_selection.statistics.regression.kernel_residuals import set_low_rank
@@ -74,7 +88,9 @@ def run_selection_stage(
     set_low_rank(selection.nonlinear_rank)
     if selection.measure == CASCADE:
         tiers = build_cascade(selection, adequacy, multivariate, tier_samples, plot_factory, events=events)
-        logger.info(f"[*] Tiered (linear -> nonlinear -> CMI) forward selection ({label})")
+        _set_oracle(tiers, oracle)
+        tiers = tiers[[t.name for t in tiers].index(selection.cascade_start):]     # a later start leaves out earlier tiers
+        logger.info(f"[*] Tiered ({' -> '.join(t.name for t in tiers)}) forward selection ({label})")
         tiered = run_tiered_selection(sample, tiers, selection.resolved_n_permutations, selection.alpha, rng=rng,
                                       min_samples_per_dimension=selection.min_samples_per_dimension,
                                       information_checks=selection.information_checks)
@@ -89,6 +105,7 @@ def run_selection_stage(
                                 [a.to_record() for a in tiered.attempted_tiers])
 
     tier = build_tier(selection.measure, selection, plot_factory=plot_factory, events=events)
+    _set_oracle([tier], oracle)
     tier.sample = (tier_samples or {}).get(tier.name)
     logger.info(f"[*] Greedy forward selection ({label}, tier {tier.name})")
     result = greedy_forward_selection(tier.sample or sample, tier, selection.resolved_n_permutations, selection.alpha,

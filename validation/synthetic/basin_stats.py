@@ -3,12 +3,9 @@ types), measured on each basin's simulated true flow (truth.Basin) and on its ob
 draw of truth.rating_error: obs / true flow). Analysis scale: the square root of flow, a.
 
 Per basin:
-- the annual cycle of the mean: least squares of a on [1, harmonics 1..K] of the calendar day, K chosen
-  by leave-one-water-year-out prediction error (choose_harmonics; Li, 1987), as the method chooses its
-  own seasonal terms;
-- the annual cycle of the anomalies' variance: a gamma regression with a log link of the squared
-  anomalies on [1, harmonics 1..K] (Davidian and Carroll, 1987), K chosen the same way on the squared
-  anomalies, so that the fitted variance is positive;
+- the annual cycles of the mean and of the anomalies' variance, by calendar day: the cyclic penalized spline of
+  the fully synthetic series (season_spline.season; docs/methods.md, G.5.3 Season and scores), independent of the
+  selection method, with a log link for the variance so that it is positive (Davidian and Carroll, 1987);
 - the autocorrelation of the standardized anomalies (anomalies divided by the fitted seasonal standard
   deviation), fitted at lags 1 to 3 years by a nested model (Journel and Huijbregts, 1978): the sum of
   independent parts, each the exact autocorrelation of a simple recursion: a fast part (AR(1)), a smooth
@@ -46,42 +43,9 @@ import pandas as pd
 from scipy.optimize import least_squares
 
 LAGS = np.arange(1, 3 * 365 + 1)
-K_MAX = 20
 BASINS = os.path.join(os.path.dirname(__file__), "data", "final_basins.csv")
 PARTS = ("fast", "smooth", "slow")
 SCALE_BOUNDS = {"fast": (0.3, 10.0), "smooth": (1.0, 120.0), "slow": (10.0, 5000.0)}
-
-
-def design(days, K):
-    from model_selection.preprocessing.seasonal import harmonics
-    return np.column_stack([np.ones(len(days)), harmonics(days, 1, K)])
-
-
-def mean_cycle(a, days, wy):
-    """K, coefficients and anomalies of the least-squares annual cycle of a (K by choose_harmonics)."""
-    from model_selection.preprocessing.seasonal import choose_harmonics
-    K = choose_harmonics(a, days, wy, K_MAX)
-    X = design(days, K)
-    b = np.linalg.lstsq(X, a, rcond=None)[0]
-    return K, b, a - X @ b
-
-
-def log_variance_cycle(sq, days, wy, iters=100):
-    """K (choose_harmonics on sq), coefficients (log scale) and fitted variance of a gamma regression with a
-    log link of sq on [1, harmonics 1..K], by iteratively reweighted least squares (constant working
-    weights for the gamma family with a log link)."""
-    from model_selection.preprocessing.seasonal import choose_harmonics
-    K = choose_harmonics(sq, days, wy, K_MAX)
-    X = design(days, K)
-    b = np.r_[np.log(max(sq.mean(), 1e-12)), np.zeros(X.shape[1] - 1)]
-    for _ in range(iters):
-        eta = X @ b; mu = np.exp(eta)
-        nb = np.linalg.lstsq(X, eta + (sq - mu) / mu, rcond=None)[0]
-        done = np.max(np.abs(nb - b)) < 1e-10
-        b = nb
-        if done:
-            break
-    return K, b, np.exp(X @ b)
 
 
 def acf(x, lags):
@@ -131,16 +95,18 @@ def basin_stats(exe, runs, daily, gauge, seed=1):
     o, _ = rating_error(q, b.dates, b.observed, np.random.default_rng(seed))
     days, wy = calendar_day(b.dates), water_year(b.dates)
     a = np.sqrt(np.clip(q, 0, None))
-    k_mean, bm, anom = mean_cycle(a, days, wy)
-    k_var, bv, var = log_variance_cycle(anom ** 2, days, wy)
+    from validation.synthetic.season_spline import season
+    mean_day, var_day = season(a, days, wy)              # by calendar day (365 values)
+    anom = a - mean_day[days]
+    var = var_day[days]
     std = anom / np.sqrt(var)
     r = acf(std, LAGS)
     w, t, rms = fit_nested(r)
-    grid = design(np.arange(365), k_mean) @ bm
+    grid = mean_day
     ok = np.isfinite(o) & (q > 0) & (o > 0)
     lr = np.log(o[ok] / q[ok]); e = lr - lr.mean()
     return dict(gauge=gauge, days=len(q), observed_days=int(b.observed.sum()), observed_zero_share=b.zero_share,
-                loss=b.loss, mean=float(a.mean()), k_mean=k_mean, k_var=k_var,
+                loss=b.loss, mean=float(a.mean()),
                 seasonal_amp=float((grid.max() - grid.min()) / 2 / a.mean()), seasonal_peak_day=int(np.argmax(grid)),
                 sd=float(anom.std() / a.mean()), spread_ratio=float(np.sqrt(var.max() / var.min())),
                 skew=float(pd.Series(a).skew()), skew_anom=float(pd.Series(std).skew()),
@@ -149,7 +115,7 @@ def basin_stats(exe, runs, daily, gauge, seed=1):
                 **{f"scale_{k}": float(x) for k, x in zip(PARTS, t)},
                 acf_fit_rms=rms, acf_long_lag_se=bartlett_se(w, t, len(std)),
                 obs_log_sd=float(lr.std()), obs_log_lag1=float(np.corrcoef(e[1:], e[:-1])[0, 1]),
-                mean_coefs=bm.round(6).tolist(), logvar_coefs=bv.round(6).tolist(),
+                mean_day=mean_day.round(6).tolist(), logvar_day=np.log(var_day).round(6).tolist(),
                 acf_std=r.round(5).tolist(), acf_sq=acf(std ** 2, LAGS[:365]).round(5).tolist(),
                 **{f"sig_{k}": float(v) for k, v in flow_signatures(q, b.dates).items()},
                 seconds=time.time() - t0)
@@ -177,10 +143,10 @@ def main():
             r["group"] = groups.set_index("gauge_id").group[r["gauge"]]
             rows.append(r)
             print(f"{r['gauge']} {r['group']}: observed zero share {r['observed_zero_share']:.4f}, true flow's "
-                  f"{r['zero_share']:.4f}; K mean {r['k_mean']}, K variance {r['k_var']}; correlogram fit rms "
+                  f"{r['zero_share']:.4f}; correlogram fit rms "
                   f"{r['acf_fit_rms']:.3f} against sampling se {r['acf_long_lag_se']:.3f} ({r['seconds']:.0f} s)", flush=True)
     d = pd.DataFrame(rows).sort_values(["group", "gauge"])
-    lists = ["mean_coefs", "logvar_coefs", "acf_std", "acf_sq"]
+    lists = ["mean_day", "logvar_day", "acf_std", "acf_sq"]
     d.drop(columns=lists).round(6).to_csv(f"{a.out}_basins.csv", index=False)
     with open(f"{a.out}_basins.json", "w") as fh:
         json.dump(json.loads(d.set_index("gauge").to_json(orient="index", double_precision=6)), fh, indent=1)

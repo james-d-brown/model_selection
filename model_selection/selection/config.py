@@ -32,8 +32,13 @@ class SelectionConfig:
     """How models are selected and how significance is tested.
 
     measure : "linear", "nonlinear" or "cmi" to use one tier throughout, or
-        "cascade" to start at "linear" and escalate when a tier's escalation
-        tests reject (see docs/methods.md, The cascade).
+        "cascade" to start at cascade_start and escalate when a tier's
+        escalation tests reject (see docs/methods.md, The cascade).
+    cascade_start : the tier the cascade starts in: "linear" (default), or
+        "nonlinear" or "cmi" to leave out the tiers before it, keeping the
+        escalation after it. A later start is for the known-answer tests of
+        the later tiers (docs/methods.md, Claims and tests). Only with
+        measure "cascade".
     n_permutations : resamples per significance test (dependent wild
         bootstrap draws for the linear and nonlinear tiers, local
         permutations for the free-form tier); None
@@ -132,6 +137,7 @@ class SelectionConfig:
         it, apart from rounding.
     """
     measure: str = "cascade"
+    cascade_start: str = "linear"
     n_permutations: int | None = None
     monte_carlo_relative_error: float = 0.1
     seed: int | None = None
@@ -155,6 +161,10 @@ class SelectionConfig:
     def __post_init__(self):
         if self.measure not in SUPPORTED_MEASURES:
             raise ValueError(f"measure must be one of {SUPPORTED_MEASURES} -- got {self.measure!r}")
+        if self.cascade_start not in TIERS:
+            raise ValueError(f"cascade_start must be one of {TIERS} -- got {self.cascade_start!r}")
+        if self.cascade_start != TIERS[0] and self.measure != CASCADE:
+            raise ValueError(f"cascade_start applies only to measure {CASCADE!r} -- got measure {self.measure!r}")
         if self.cmi_k < 1:
             raise ValueError(f"cmi_k must be at least 1 -- got {self.cmi_k}")
         if self.nonlinear_rank is not None and self.nonlinear_rank < 1:

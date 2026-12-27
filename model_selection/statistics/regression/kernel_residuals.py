@@ -87,12 +87,16 @@ def _use_low_rank(n: int) -> bool:
     return _LOW_RANK is not None and n > _LOW_RANK
 
 
-def pivoted_cholesky(diag: np.ndarray, column, max_rank: int, kind: str = "kernel") -> tuple[np.ndarray, float]:
+def pivoted_cholesky(diag: np.ndarray, column, max_rank: int, kind: str = "kernel",
+                     pivots: list | None = None) -> tuple[np.ndarray, float]:
     """(G, cap share): G (n, m) with G G' approximating the kernel whose
     diagonal is `diag` and whose column p is column(p), by greedy pivots on
     the largest remaining diagonal, stopping at the numerical-rank tolerance
     (max diag * n * eps) or at max_rank columns. The cap share is the share
-    of the kernel's trace left out when the cap was reached, else 0."""
+    of the kernel's trace left out when the cap was reached, else 0.
+    pivots: a list that receives the pivots in order, when given. Each row of
+    G is then k(x, x_pivots) G[pivots]'^-1 (G[pivots] lower triangular), the
+    Nystrom map, which extends G to any value x (FeatureRowMap)."""
     d = np.asarray(diag, dtype=float).copy()
     n = d.size
     total = float(d.sum())
@@ -117,6 +121,8 @@ def pivoted_cholesky(diag: np.ndarray, column, max_rank: int, kind: str = "kerne
         np.maximum(d, 0.0, out=d)
         d[p] = 0.0
         m += 1
+        if pivots is not None:
+            pivots.append(p)
     share = float(d.sum()) / total if total > 0 else 0.0
     APPROXIMATIONS.append((kind, n, m, share))
     capped = m >= max_rank and m < n and float(d.max()) > tol
@@ -193,16 +199,78 @@ def feature_kernel_at(X: np.ndarray, values: np.ndarray) -> np.ndarray:
     return vs[:, None] * xs[None, :] + np.exp(-(vs[:, None] - xs[None, :]) ** 2 / (2.0 * bw ** 2))
 
 
-def feature_factor_with_cap(X: np.ndarray) -> tuple[np.ndarray, float]:
+def feature_factor_with_cap(X: np.ndarray, row_map: bool = False):
     """(factor L of the feature kernel of X, cap share): exact up to the rank
-    cap's sample size, pivoted Cholesky beyond it."""
+    cap's sample size, pivoted Cholesky beyond it. row_map: also return the
+    factor's FeatureRowMap, (L, cap share, row map)."""
     Xs = standardize(X)
     if not _use_low_rank(Xs.shape[0]):
-        return kernel_factor(feature_kernel(X)), 0.0
+        L = kernel_factor(feature_kernel(X))
+        return (L, 0.0, FeatureRowMap(X, L, None)) if row_map else (L, 0.0)
     bw = _median_bandwidth(Xs)
     sq = (Xs ** 2).sum(1)
     rbf = _rbf_column(Xs, sq, bw)
-    return pivoted_cholesky(sq + 1.0, lambda p: Xs @ Xs[p] + rbf(p), _LOW_RANK, kind="features")
+    pivots: list = []
+    L, share = pivoted_cholesky(sq + 1.0, lambda p: Xs @ Xs[p] + rbf(p), _LOW_RANK, kind="features", pivots=pivots)
+    return (L, share, FeatureRowMap(X, L, pivots)) if row_map else (L, share)
+
+
+class FeatureRowMap:
+    """The feature factor L of a one-column variable X (feature_factor_with_cap)
+    as a function of a value: row(v) = k(v, X_a) M, with k the feature kernel
+    (X's standardization and bandwidth) and anchors X_a. For the exact factor
+    (L = V e^1/2, eigenvectors V and eigenvalues e of the kernel matrix K)
+    the anchors are every sample and M = L / e, since K L / e = L. For the
+    pivoted Cholesky factor they are the pivots and M = G[pivots]'^-1. Both
+    reproduce L's rows at the samples. Since a row is linear in k(v, X_a),
+    the conditional mean of the feature map given any information is the map
+    applied to the conditional mean of k(X, X_a): expected() takes that mean
+    over a discrete distribution of X, for a test run with known conditional
+    means (NonlinearResidualTest.oracle)."""
+
+    def __init__(self, X: np.ndarray, L: np.ndarray, pivots: list | None):
+        x = as2d(np.asarray(X, dtype=float))
+        if x.shape[1] != 1:
+            raise ValueError("FeatureRowMap supports variables with one column")
+        x = x[:, 0]
+        self.mean, sd = float(x.mean()), float(x.std())
+        self.sd = sd if sd > 0 else 1.0
+        xs = (x - self.mean) / self.sd
+        self.bw = float(_feature_bandwidth(xs[:, None]))
+        self.pivots = None if pivots is None else np.asarray(pivots, dtype=int)
+        self.L = L
+        if pivots is None:
+            self.anchors = xs
+            e = np.sum(L ** 2, axis=0)
+            self._M = L / np.where(e > 0, e, 1.0)[None, :]
+        else:
+            self.anchors = xs[self.pivots]
+            self._Gp = np.tril(L[self.pivots, :len(pivots)])
+
+    def kernel(self, values: np.ndarray) -> np.ndarray:
+        """k(v, X_a) for each value (any shape); shape values.shape + (anchors,)."""
+        v = (np.asarray(values, dtype=float) - self.mean) / self.sd
+        a = self.anchors
+        return v[..., None] * a + np.exp(-(v[..., None] - a) ** 2 / (2.0 * self.bw ** 2))
+
+    def apply(self, K: np.ndarray) -> np.ndarray:
+        """Rows of the factor from kernel values k(v, X_a), (m, anchors) -> (m, rank)."""
+        if self.pivots is None:
+            return K @ self._M
+        from scipy.linalg import solve_triangular
+        out = np.zeros((K.shape[0], self.L.shape[1]))
+        out[:, :self._Gp.shape[1]] = solve_triangular(self._Gp, K.T, lower=True).T
+        return out
+
+    def expected(self, nodes: np.ndarray, weights: np.ndarray, chunk: int = 256) -> np.ndarray:
+        """E[row(X)] at each sample, for X distributed on nodes (n, q) with
+        weights (n, q) summing to one in each row."""
+        n = nodes.shape[0]
+        Ek = np.empty((n, self.anchors.size))
+        for a in range(0, n, chunk):
+            b = min(a + chunk, n)
+            Ek[a:b] = np.einsum("iq,iqa->ia", weights[a:b], self.kernel(nodes[a:b]))
+        return self.apply(Ek)
 
 
 def feature_factor(X: np.ndarray) -> np.ndarray:

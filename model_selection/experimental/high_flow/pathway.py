@@ -484,7 +484,8 @@ def run_high_flow_analysis(
                 # The linear tier works on the partially linear model: the registration parameters are removed
                 # from every series by cross-fitted kernel regression first (docs/methods.md, Tests on events).
                 tier_samples = {}
-                if selection.measure in (CASCADE, "linear"):
+                if selection.measure == "linear" or (selection.measure == CASCADE
+                                                     and selection.cascade_start == "linear"):
                     tier_samples["linear"] = partial_out_covariates(sample)
                     notes.append(
                         "linear tier: the registration parameters were removed from every series by cross-fitted "

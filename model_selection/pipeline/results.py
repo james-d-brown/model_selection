@@ -46,6 +46,10 @@ class PooledResult:
     """With censoring at high flow: the quantile, each series' threshold
     (on its transformed scale) and the share of each series at it; None for the
     uncensored pathway."""
+    oracle: str | None = None
+    """The nonlinear tier's oracle mode in a validation run with known
+    conditional means ("replace" or "measure"; NonlinearResidualTest.oracle);
+    None for the method itself."""
     pearson_correlation: dict = field(default_factory=dict)
     """Each formulation's Pearson correlation with the observed flow at every
     complete time step; reported only, for comparison."""
@@ -457,6 +461,7 @@ def pooled_result_to_dict(result: PooledResult) -> dict:
         "meaningful_r2": result.meaningful_r2,
         "seasonal_conditioning": result.seasonal_conditioning,
         "censoring": result.censoring,
+        "oracle": result.oracle,
         "ill_posed": sel.ill_posed,
         "ill_posed_reason": sel.ill_posed_reason,
     }

@@ -15,8 +15,8 @@ Construction, for calendar day d(t):
   noise (role_gaussian; its shares and time scales from fit_dynamics), fitted so that the transformed sum has the
   basin's autocorrelation. Each transform's effect on the autocorrelation is exact from its Hermite expansion
   (Grigoriu, 1995), and each lag is weighted by its sampling precision (Bartlett, 1946).
-- m, s and lambda. In a perennial basin: the basin's seasonal cycles of the mean (harmonics of the calendar day)
-  and of the spread (log-link fit), and lambda gives the sum the basin's skewness (third cumulants add). In a
+- m, s and lambda. In a perennial basin: the basin's seasonal cycles of the mean and of the spread by calendar day
+  (basin_stats: the cyclic penalized spline of season_spline, independent of the method), and lambda gives the sum the basin's skewness (third cumulants add). In a
   basin with zero flow: the latent series' own shift and scale on each calendar day (m_day, s_day), lambda the
   generalized-method-of-moments compromise between the zero-flow share and the skewness, and the dependence
   fitted by simulation so that the censored series has the basin's autocorrelation (fit_censored).
@@ -38,7 +38,7 @@ from scipy.signal import lfilter
 from scipy.stats import gamma as gamma_dist, norm
 
 DATA = os.path.join(os.path.dirname(__file__), "data", "basin_stats.json")
-FIT_VERSION = "roles-2"          # the fitted parts' cache is refitted when this changes
+FIT_VERSION = "roles-3-spline"          # the fitted parts' cache is refitted when this changes
 PARTS = ("fast", "smooth", "slow", "white")
 
 
@@ -47,8 +47,8 @@ class BasinType:
     gauge: str
     group: str
     days: int
-    mean_coefs: np.ndarray
-    logvar_coefs: np.ndarray
+    mean_day: np.ndarray        # the seasonal mean by calendar day (365 values; basin_stats)
+    logvar_day: np.ndarray      # the log of the seasonal variance by calendar day
     shares: dict            # the case roles' shares of the variance, keyed by PARTS (assign_roles)
     scales: dict            # time scales of the Gaussian dynamics every role shares (fit_dynamics)
     skew_anom: float
@@ -240,9 +240,7 @@ def fit_dynamics(bt: "BasinType", r_target=None):
 def _calendar_targets(bt):
     """The basin's seasonal mean and variance of the synthetic truth (analysis scale) on calendar days 0..364."""
     d = np.arange(365)
-    M = seasonal_design(d, len(bt.mean_coefs)) @ bt.mean_coefs
-    Vr = np.exp(seasonal_design(d, len(bt.logvar_coefs)) @ bt.logvar_coefs)
-    return M, Vr
+    return np.asarray(bt.mean_day)[d], np.exp(np.asarray(bt.logvar_day)[d])
 
 
 def _part_lattice(s, k, x0, n, h):
@@ -356,22 +354,11 @@ def _transform_table(k, z_max=9.0, n=4001):
     return z, gamma_transform(z, k)
 
 
-def _skew_anom(a, X, V):
+def _skew_anom(a, days, wy):
     """The skewness of the standardized anomalies of a record, computed as for the basin (basin_stats): the
-    anomalies from a least-squares seasonal mean (design X), divided by the square root of a log-link
-    seasonal variance (design V; Davidian and Carroll, 1987)."""
-    b = np.linalg.lstsq(X, a, rcond=None)[0]
-    anom = a - X @ b
-    c = np.r_[np.log(max(np.mean(anom ** 2), 1e-12)), np.zeros(V.shape[1] - 1)]
-    for _ in range(100):
-        eta = V @ c
-        mu = np.exp(eta)
-        nc = np.linalg.lstsq(V, eta + (anom ** 2 - mu) / mu, rcond=None)[0]
-        done = np.max(np.abs(nc - c)) < 1e-10
-        c = nc
-        if done:
-            break
-    std = anom / np.sqrt(np.exp(V @ c))
+    record's own season by the cyclic penalized spline (season_spline.standardized)."""
+    from validation.synthetic.season_spline import standardized
+    std = standardized(a, days, wy)
     std = std - std.mean()
     return float(np.mean(std ** 3) / np.mean(std ** 2) ** 1.5)
 
@@ -390,12 +377,10 @@ def shape_gmm(bt: "BasinType", M, Vr, h: float = 1e-3, records: int = 60, seed: 
     Hansen's statistic for the compromise: below 3.84 (chi-square, one degree of freedom, 5%), both statistics
     are within the sampling error of a record. Returns (k, record)."""
     from scipy.optimize import minimize_scalar
-    from model_selection.preprocessing.seasonal import calendar_day
+    from model_selection.preprocessing.seasonal import calendar_day, water_year
     rng = np.random.default_rng(seed)
     dates = pd.date_range("1980-10-01", periods=bt.days, freq="D")
-    d = calendar_day(dates)
-    X = seasonal_design(d, len(bt.mean_coefs))
-    V = seasonal_design(d, len(bt.logvar_coefs))
+    d, wy = calendar_day(dates), water_year(dates)
     gauss = [_gaussian_parts(bt, bt.days, rng) for _ in range(records)]
     target = np.array([bt.zero_share, bt.skew_anom])
     ratio = {p: bt.role_ratio(p) for p in PARTS}
@@ -411,7 +396,7 @@ def shape_gmm(bt: "BasinType", M, Vr, h: float = 1e-3, records: int = 60, seed: 
             U = sum(np.sqrt(bt.shares[p]) * np.interp(gp[p], *tabs[p]) for p in live)
             a = np.maximum(sig[d] * (cd[d] + U), 0.0)
             zs.append(np.mean(a <= 0))
-            sk.append(_skew_anom(a, X, V))
+            sk.append(_skew_anom(a, d, wy))
         return zero, np.array(zs), np.array(sk)
 
     lam_max = k_max / max(abs(ratio[p]) for p in live)       # no role's skewness beyond k_max
@@ -578,7 +563,7 @@ def load_types(path: str = DATA, fit: bool = True) -> dict[str, BasinType]:
     out = {}
     for g, r in raw.items():
         out[g] = BasinType(gauge=g, group=r["group"], days=int(r["days"]),
-                           mean_coefs=np.asarray(r["mean_coefs"]), logvar_coefs=np.asarray(r["logvar_coefs"]),
+                           mean_day=_season_field(r, g, "mean_day"), logvar_day=_season_field(r, g, "logvar_day"),
                            shares={p: float(r[f"w_{p}"]) for p in PARTS},     # replaced by the roles below
                            scales={p: float(r[f"scale_{p}"]) for p in PARTS[:3]},
                            skew_anom=float(r["skew_anom"]), zero_share=float(r["zero_share"]),
@@ -625,10 +610,16 @@ def refit_parts(path: str = DATA) -> str:
     return cache
 
 
-def seasonal_design(days: np.ndarray, n_coefs: int) -> np.ndarray:
-    from model_selection.preprocessing.seasonal import harmonics
-    K = (n_coefs - 1) // 2
-    return np.column_stack([np.ones(len(days)), harmonics(days, 1, K)])
+def _season_field(r: dict, gauge: str, name: str) -> np.ndarray:
+    """A seasonal cycle by calendar day from basin_stats.json. A file written before the spline season (harmonic
+    coefficients, mean_coefs) is refused: rerun basin_stats."""
+    if name not in r:
+        raise ValueError(f"{gauge}: basin_stats.json has no {name}: it predates the spline season; regenerate it "
+                         "with python -m validation.synthetic.basin_stats")
+    v = np.asarray(r[name], float)
+    if v.shape != (365,):
+        raise ValueError(f"{gauge}: {name} must hold 365 calendar days")
+    return v
 
 
 def ar1(rng, n, scale):
@@ -697,9 +688,7 @@ def seasonal(bt: BasinType, dates: pd.DatetimeIndex):
     d = calendar_day(dates)
     if bt.m_day is not None:
         return bt.m_day[d], bt.s_day[d]
-    m = seasonal_design(d, len(bt.mean_coefs)) @ bt.mean_coefs
-    s = np.exp(0.5 * seasonal_design(d, len(bt.logvar_coefs)) @ bt.logvar_coefs)
-    return m, s
+    return np.asarray(bt.mean_day)[d], np.exp(0.5 * np.asarray(bt.logvar_day)[d])
 
 
 def seasonal_targets(bt: BasinType, dates: pd.DatetimeIndex):
@@ -708,9 +697,7 @@ def seasonal_targets(bt: BasinType, dates: pd.DatetimeIndex):
     series' shift and scale instead. The multiplicative construction, which has no latent series, uses these."""
     from model_selection.preprocessing.seasonal import calendar_day
     d = calendar_day(dates)
-    m = seasonal_design(d, len(bt.mean_coefs)) @ bt.mean_coefs
-    s = np.exp(0.5 * seasonal_design(d, len(bt.logvar_coefs)) @ bt.logvar_coefs)
-    return m, s
+    return np.asarray(bt.mean_day)[d], np.exp(0.5 * np.asarray(bt.logvar_day)[d])
 
 
 def basin_loss(bt: BasinType, rng=None, years: int = 1000) -> float:

@@ -55,7 +55,7 @@ from model_selection.preprocessing.seasonal import (
 )
 from model_selection.preprocessing.transforms import dependence_series, prepare_series
 from model_selection.selection.tiers import SelectionSample
-from model_selection.selection.config import CASCADE, AdequacyConfig, SelectionConfig
+from model_selection.selection.config import CASCADE, TIERS, AdequacyConfig, SelectionConfig
 from model_selection.selection.stage import run_selection_stage
 from model_selection.statistics.significance.resampling import grid_subsample
 
@@ -95,6 +95,7 @@ def run_pooled_analysis(
         rng: np.random.Generator | None = None,
         seasonal: SeasonalConfig | None = None,
         censoring: Censoring | None = None,
+        oracle=None,
 ) -> PooledResult:
     """Run the pooled pathway for one basin (see module docstring).
 
@@ -108,6 +109,11 @@ def run_pooled_analysis(
         estimated from the series adjusted for it); SeasonalConfig(enabled=False)
         turns it off, as happens automatically on records too short to
         describe the seasonal cycle (docs/methods.md, Seasonality).
+    oracle : validation only: known conditional means for the nonlinear
+        tier's acceptance test (NonlinearResidualTest.oracle), for series
+        built with them; None (default) for the method. The test's samples
+        are rows of the record, so the oracle receives the record's row
+        positions as time positions. Recorded in the result.
     Writes {gage}_pooled_result.json ({gage}_pooled_censored_result.json
     with censoring) when output.output_dir is set.
     """
@@ -220,7 +226,8 @@ def run_pooled_analysis(
     # samples at least one dependence lag apart, at most cmi_max_n.
     caps = {"nonlinear": selection.nonlinear_max_n, "cmi": selection.cmi_max_n}
     lag_spaced = {"nonlinear": False, "cmi": True}
-    tiers_used = list(caps) if selection.measure == CASCADE else [selection.measure]
+    tiers_used = (list(TIERS[TIERS.index(selection.cascade_start):]) if selection.measure == CASCADE
+                  else [selection.measure])
     tier_samples = {}
     natural_by_tier = {}
     for tier_name in tiers_used:
@@ -239,7 +246,11 @@ def run_pooled_analysis(
         sample, selection, adequacy, multivariate=False,
         rng=rng, tier_samples=tier_samples,
         plot_factory=adequacy_plot_factory(output, gage, pathway), label=f"{label}, basin {gage}",
+        oracle=oracle,
     )
+    if oracle is not None:
+        notes.append(f"Validation run: the nonlinear tier's acceptance test was given the true conditional means "
+                     f"(oracle mode {oracle.mode!r}).")
     from model_selection.selection.stage import between_levels_notes
     notes.extend(between_levels_notes(outcome.selection, selection.alpha))
     # Report the sample of the tier whose selection is the result.
@@ -270,6 +281,7 @@ def run_pooled_analysis(
         seasonal_conditioning={"enabled": seasonal.enabled, "record_too_short": too_short is not None,
                                "harmonics_first_round": n_harmonics},
         censoring=censoring_record,
+        oracle=None if oracle is None else oracle.mode,
     )
     if output.output_dir is not None:
         template = (POOLED_RESULT_JSON_FILENAME_TEMPLATE if censoring is None

@@ -19,8 +19,6 @@ Layout. ROOT holds camels_data (read only) and selection_output, where this stud
       c11_semi_synthetic/summary.txt  the final sets, by structure and mode
       c11_semi_synthetic/scores.csv, scores.txt  C11's measures round by round (validation.c11.scoring)
       setup/persistence_check.csv  the three constructions of the persistent errors against each component
-      fully_synthetic/comparison/<basin>.json, <basin>_curves.npz, comparison.csv
-                                  the comparison with each basin (fs_compare)
       logs/<step>_<time>.log      everything printed by each invocation
 
 Steps (python -m validation small_scale_study STEP ...; in the container, docker compose up STEP, see
@@ -31,8 +29,6 @@ docker/README.md):
   c11       C11's semi-synthetic waves: --first-seed N --seeds K (one realization per seed and basin).
   persistence whether the persistent errors persist as their components do: the former AR(1)s, the
             components' own e-folding times and the components' correlograms (validation.persistence).
-  fs_compare the fully synthetic series against each basin: the global envelope test on the truth's
-            correlogram, with diagnostics (validation.synthetic.compare). --records (default 10,000).
   summary   the rates so far, printed and written to summary.txt, and C11's measures round by round
             (scores.txt).
 Every step resumes where it stopped. Stopping a step (docker compose stop STEP) ends its runs in
@@ -77,7 +73,6 @@ def paths(root: str) -> dict:
     return {"daily": os.path.join(camels, DAILY_ARCHIVE), "model": os.path.join(camels, MODEL_ARCHIVE),
             "out": out, "setup": os.path.join(out, "setup"), "runs": os.path.join(out, "setup", "sacsma_runs"),
             "sizes": os.path.join(out, "setup", "c11_sizes.csv"), "c11": os.path.join(out, "c11_semi_synthetic"),
-            "fs": os.path.join(out, "fully_synthetic"),
             "logs": os.path.join(out, "logs")}
 
 
@@ -200,23 +195,6 @@ def persistence(p, a):
               task_row=lambda t: {"gauge": t[0]})
 
 
-def fs_compare(p, a):
-    """The comparison of the fully synthetic series with each basin (validation.synthetic.compare)."""
-    from model_selection.batch import done_keys, run_tasks
-    from validation.synthetic import compare as C
-    _require(p["daily"], "CAMELS forcing and flow archive")
-    _ensure_runs(p, a.basins)
-    out = os.path.join(p["fs"], "comparison")
-    cols = ["gauge", "passes", "p_acf", "p_acf_sq", "p_events", "block", "minutes", "error", "trace"]
-    table = os.path.join(out, "comparison.csv")
-    os.makedirs(out, exist_ok=True)
-    done = done_keys(table, cols, ["gauge"])
-    opts = dict(exe=a.exe, runs=p["runs"], daily=p["daily"], out=out, records=a.records)
-    run_tasks([(b, opts) for b in a.basins if (b,) not in done], C.task, table, cols, a.workers,
-              lambda r: f"{r['gauge']} comparison ({a.records} records)", name=lambda t: t[0],
-              task_row=lambda t: {"gauge": t[0]})
-
-
 def summary(p, a):
     import contextlib
     import io
@@ -242,7 +220,7 @@ def main(argv=None):
     from validation.c11.structures import STRUCTURES
     ap = argparse.ArgumentParser(prog="python -m validation small_scale_study", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("step", choices=["setup", "pilot", "c11", "summary", "persistence", "fs_compare"])
+    ap.add_argument("step", choices=["setup", "pilot", "c11", "summary", "persistence"])
     ap.add_argument("--root", default=os.environ.get("ROOT", "/work"),
                     help="the folder that holds camels_data and selection_output (default /work, the container's mount)")
     ap.add_argument("--exe", default=EXE, help="the daily SAC-SMA executable (built into the image)")
@@ -259,7 +237,6 @@ def main(argv=None):
     ap.add_argument("--difficulty", action="store_true",
                     help="c11: also compute each member's diagnostic within the run (validation.c11.difficulty; "
                          "costly, off by default: run c11_difficulty after the runs instead)")
-    ap.add_argument("--records", type=int, default=10000, help="fs_compare: generated records per basin")
     a = ap.parse_args(argv)
     a.basins = [b.strip().zfill(8) for b in a.basins.split(",") if b.strip()]
     p = paths(a.root)
@@ -275,8 +252,6 @@ def main(argv=None):
         c11(p, a, a.basins, a.first_seed, a.seeds)
     elif a.step == "persistence":
         persistence(p, a)
-    elif a.step == "fs_compare":
-        fs_compare(p, a)
     else:
         summary(p, a)
 
