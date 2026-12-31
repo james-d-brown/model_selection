@@ -18,6 +18,10 @@ Layout. ROOT holds camels_data (read only) and selection_output, where this stud
                                   run's log (each round, its tier and outcome, and any error)
       c11_semi_synthetic/summary.txt  the final sets, by structure and mode
       c11_semi_synthetic/scores.csv, scores.txt  C11's measures round by round (validation.c11.scoring)
+      c11_fully_synthetic/runs.csv, results/, answer_cache.json, realizations.csv, summary.csv,
+                                  commission_*.csv, faithfulness_*.csv  C11's fully synthetic test
+                                  (validation.fully_synthetic.study): the realizations, their known answers
+                                  and the scores
       setup/persistence_check.csv  the three constructions of the persistent errors against each component
       logs/<step>_<time>.log      everything printed by each invocation
 
@@ -29,6 +33,10 @@ docker/README.md):
   c11       C11's semi-synthetic waves: --first-seed N --seeds K (one realization per seed and basin).
   persistence whether the persistent errors persist as their components do: the former AR(1)s, the
             components' own e-folding times and the components' correlograms (validation.persistence).
+  fs        C11's fully synthetic test on the committed constructions (validation.fully_synthetic):
+            --first-seed N --seeds K realizations per basin, record, mode and start tier (--fs-starts), then
+            the known answers of the final selections and the scores. It refuses constructions that no
+            longer match the code that builds them.
   summary   the rates so far, printed and written to summary.txt, and C11's measures round by round
             (scores.txt).
 Every step resumes where it stopped. Stopping a step (docker compose stop STEP) ends its runs in
@@ -73,6 +81,7 @@ def paths(root: str) -> dict:
     return {"daily": os.path.join(camels, DAILY_ARCHIVE), "model": os.path.join(camels, MODEL_ARCHIVE),
             "out": out, "setup": os.path.join(out, "setup"), "runs": os.path.join(out, "setup", "sacsma_runs"),
             "sizes": os.path.join(out, "setup", "c11_sizes.csv"), "c11": os.path.join(out, "c11_semi_synthetic"),
+            "fs": os.path.join(out, "c11_fully_synthetic"),
             "logs": os.path.join(out, "logs")}
 
 
@@ -195,6 +204,21 @@ def persistence(p, a):
               task_row=lambda t: {"gauge": t[0]})
 
 
+def fully_synthetic(p, a):
+    """C11's fully synthetic test: the realizations, then the known answers of the selections reached, then the
+    scores (validation.fully_synthetic.study; each part resumes, and answers are cached by the construction's and the
+    answer code's fingerprints)."""
+    from validation.fully_synthetic import study as FS
+    if a.years <= 0:
+        raise SystemExit("fs: the fully synthetic records need a length in years (--years > 0)")
+    seeds = [str(s) for s in range(a.first_seed, a.first_seed + a.seeds)]
+    common = ["--out", p["fs"], "--workers", str(a.workers)]
+    FS.main(["run", *common, "--basins", *a.basins, "--seeds", *seeds, "--years", str(a.years),
+             "--modes", *a.modes, "--starts", *a.fs_starts, "--threads", str(a.threads)])
+    FS.main(["answers", *common])
+    FS.main(["score", *common])
+
+
 def summary(p, a):
     import contextlib
     import io
@@ -220,7 +244,7 @@ def main(argv=None):
     from validation.c11.structures import STRUCTURES
     ap = argparse.ArgumentParser(prog="python -m validation small_scale_study", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("step", choices=["setup", "pilot", "c11", "summary", "persistence"])
+    ap.add_argument("step", choices=["setup", "pilot", "c11", "fs", "summary", "persistence"])
     ap.add_argument("--root", default=os.environ.get("ROOT", "/work"),
                     help="the folder that holds camels_data and selection_output (default /work, the container's mount)")
     ap.add_argument("--exe", default=EXE, help="the daily SAC-SMA executable (built into the image)")
@@ -234,6 +258,8 @@ def main(argv=None):
     ap.add_argument("--modes", nargs="+", default=["uncensored", "censored"])
     ap.add_argument("--workers", type=int, default=6, help="runs in parallel (one core each)")
     ap.add_argument("--threads", type=int, default=1, help="threads per run")
+    ap.add_argument("--fs-starts", nargs="+", default=["linear", "nonlinear", "nonlinear_oracle", "cmi", "cmi_exact"],
+                    help="fs: the tiers the cascade starts in (validation.fully_synthetic.study)")
     ap.add_argument("--difficulty", action="store_true",
                     help="c11: also compute each member's diagnostic within the run (validation.c11.difficulty; "
                          "costly, off by default: run c11_difficulty after the runs instead)")
@@ -250,6 +276,8 @@ def main(argv=None):
         c11(p, a, PILOT_BASINS, 1, 1)
     elif a.step == "c11":
         c11(p, a, a.basins, a.first_seed, a.seeds)
+    elif a.step == "fs":
+        fully_synthetic(p, a)
     elif a.step == "persistence":
         persistence(p, a)
     else:
