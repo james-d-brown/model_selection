@@ -11,9 +11,10 @@ validation/README.md, Data) and the construction's day maps:
    (check_day_maps).
 2. Same-day structure. Each day's score correlations, in the factor form of construction.py, fitted by least squares
    on the analysis scale through the exact Hermite map of the day maps (Grigoriu 1995) to the record's windowed
-   correlations of season-standardized square-root flows, smoothed over the year by 3 harmonics of Fisher z
-   (fit_sameday; in the basin with zero flow, the analysis-scale correlations come from one-day simulation,
-   fit_sameday_censored). Each model's own error keeps at least the own-variance floor: the largest floor that leaves
+   correlations of season-standardized square-root flows (+-15 days, pooled over the years, the day maps' own
+   pooling; fit_sameday). In the intermittent basin every series, zeros included, is a function of its own normal
+   score, so the same exact map applies (hermite_censored). Each model's own error keeps at least the own-variance
+   floor: the largest floor that leaves
    every member-pair target within the day maps' reach attainable (floor_rule), raised where needed to the smallest
    floor at which the known answers meet their tolerances under refinement (tolerance_change; 0.001 in 12447390 and
    11124500).
@@ -46,7 +47,6 @@ from validation.fully_synthetic import construction as CN
 
 HALF = 15                 # the windows' half-width (days), as the day maps
 K_HERMITE = 60            # Hermite terms of the analysis-scale correlation map
-HARMONICS = 3             # the same-day targets' seasonal smoothing (Fisher z, least squares)
 SMOOTH = 0.3              # weight of each score correlation's change from the previous day's fit
 MIN_FLOOR = 0.001         # the smallest own-variance floor verified to keep the answers within their tolerances
 
@@ -109,20 +109,6 @@ def record_dry_lag1(bench, con, min_p0=0.01):
             if a.std() > 0 and b.std() > 0:
                 out[d, i] = np.corrcoef(a, b)[0, 1]
     return out, cols
-
-
-def smooth_targets(R, K=HARMONICS):
-    """Each pair's windowed correlation smoothed over the year: Fisher z fitted by K harmonics."""
-    d = np.arange(365)
-    X = np.column_stack([np.ones(365)] + [f(2 * np.pi * h * d / 365) for h in range(1, K + 1) for f in (np.cos, np.sin)])
-    z = np.arctanh(np.clip(R, -0.999, 0.999))
-    m = R.shape[1]
-    out = np.array(R)
-    for i in range(m):
-        for j in range(i + 1, m):
-            beta = np.linalg.lstsq(X, z[:, i, j], rcond=None)[0]
-            out[:, i, j] = out[:, j, i] = np.tanh(X @ beta)
-    return out
 
 
 # ---------------------------------------------------------------------------------------- the analysis-scale map
@@ -241,37 +227,191 @@ def fit_day(c, sd, R, d, r0, iu, rmax, Cprev=None):
     return rows(o.x.reshape(r0.shape), rmax), o
 
 
-def fit_sameday(bench, con, floor, log=print):
-    """The perennial same-day structure at the own-variance floor, started from con's structure: each day by least
-    squares (two passes round the year, the second smoothed towards the previous day's fit). Returns a copy of con
-    with the new structure."""
-    assert con.kind == "gaussian"
-    rmax = math.sqrt(1 - floor)
-    m = len(con.names)
-    c, sd = hermite_coefficients(con)
-    R = smooth_targets(record_targets(bench, con))
-    a0, B0, psi0 = con.fit.day_params()
-    s0 = np.sqrt(a0 ** 2 + np.sum(B0 ** 2, 2) + psi0)
-    r_inst = np.concatenate([a0[..., None], B0], 2) / s0[..., None]
+def sameday_rows(con):
+    """Each day's rows of the same-day structure on the correlation scale: (365, members, 1 + q), the loading on the
+    truth, then the q common errors' loadings (in the intermittent basin, b and then Cg)."""
+    if con.kind == "gaussian":
+        a, Bm, psi = con.fit.day_params()
+        r = np.concatenate([a[..., None], Bm], 2)
+    else:
+        a, b, Cg, psi = con.fit._params()
+        r = np.concatenate([a[..., None], b[..., None], Cg], 2)
+    return r / np.sqrt(np.sum(r ** 2, 2) + psi)[..., None]
+
+
+def with_rows(con, rr):
+    """A copy of con with the same-day structure of rows rr (sameday_rows' form; psi = 1 - the rows' squared norm)."""
+    new = copy.deepcopy(con)
+    psi = 1 - np.sum(rr ** 2, 2)
+    if con.kind == "gaussian":
+        new.fit = CN._Fit(dict(a=rr[..., 0], B=rr[..., 1:], psi=psi), con.kind, 0.0)
+    else:
+        if rr.shape[2] < 2:
+            raise ValueError("the intermittent basin's structure has at least one common error (b)")
+        new.fit = CN._Fit(dict(a=rr[..., 0], b=rr[..., 1], Cg=rr[..., 2:], psi=psi, cs=con.fit.cs,
+                               b_dry=con.fit.b_dry if rr.shape[2] == sameday_rows(con).shape[2] else rr[..., 1]),
+                          con.kind, con.w0)
+    new._owc = None
+    return new
+
+
+def resized(rr, q, rmax):
+    """Rows with q common errors, from rows rr: the last common errors dropped, or new ones added with a small loading
+    of alternating sign (0.05), the rows kept below rmax; a deterministic start for every fit of q."""
+    k = rr.shape[2] - 1
+    if q <= k:
+        return rr[..., :1 + q].copy()
+    m = rr.shape[1]
+    add = 0.05 * np.array([[(-1) ** (i + j) for j in range(q - k)] for i in range(m)])
+    out = np.concatenate([rr, np.broadcast_to(add, rr.shape[:2] + (q - k,))], 2)
+    norm = np.linalg.norm(out, axis=2, keepdims=True)
+    return np.where(norm < 0.999 * rmax, out, out * 0.999 * rmax / np.maximum(norm, 1e-300))
+
+
+def fit_rows(c, sd, R, r0, rmax):
+    """Each day's rows by least squares on the analysis scale through the exact Hermite map, to the targets R, in two
+    passes round the year (the first from the better of the previous day's fit and r0, the second smoothed towards
+    the previous day's fit)."""
+    m = c.shape[0]
     iu = np.triu_indices(m, 1)
-    rr = np.zeros_like(r_inst)
+    rr = np.zeros_like(r0)
     for d in range(365):
         best = None
-        for start in ((rr[d - 1] if d else r_inst[0]), r_inst[d]):
-            r, o = fit_day(c, sd, R, d, start, iu, rmax)
+        for start in ((rr[d - 1] if d else r0[0]), r0[d]):
+            r, o = fit_day(c, sd, R, d, np.clip(start, -0.999 * rmax, 0.999 * rmax), iu, rmax)
             if best is None or o.cost < best[1].cost:
                 best = (r, o)
         rr[d] = best[0]
     for sweep in range(2):
         for d in range(365):
             rr[d], _ = fit_day(c, sd, R, d, rr[d], iu, rmax, score_corr(rr[d - 1]))
-    new = copy.deepcopy(con)
-    new.fit = CN._Fit(dict(a=rr[..., 0], B=rr[..., 1:], psi=1 - np.sum(rr ** 2, 2)), con.kind, 0.0)
-    new._owc = None
+    return rr
+
+
+def fit_sameday(bench, con, floor, log=print, q=None):
+    """The same-day structure at the own-variance floor with q common errors (default: con's number), started from
+    con's structure (resized): each day by least squares on the analysis scale, through the exact Hermite map
+    (coefficients), to the record's windowed correlations (record_targets). Both kinds: in the intermittent basin
+    each series is a function of its own normal score, so the map is exact there too (hermite_censored). Returns a
+    copy of con with the new structure."""
+    rmax = math.sqrt(1 - floor)
+    m = len(con.names)
+    c, sd = coefficients(con)
+    R = record_targets(bench, con)
+    r0 = sameday_rows(con)
+    rr = fit_rows(c, sd, R, resized(r0, r0.shape[2] - 1 if q is None else q, rmax), rmax)
+    new = with_rows(con, rr)
+    iu = np.triu_indices(m, 1)
     gap = np.abs(model_analysis(c, sd, new.day_corr()[:, :m, :m]) - R)[:, iu[0], iu[1]]
-    log(f"{con.g}: same-day structure at floor {floor}: analysis-scale gap to the targets mean {gap.mean():.4f}, "
-        f"largest {gap.max():.4f}")
+    log(f"{con.g}: same-day structure at floor {floor}, {rr.shape[2] - 1} common errors: analysis-scale gap to the "
+        f"targets mean {gap.mean():.4f}, largest {gap.max():.4f}")
     return new
+
+
+# ------------------------------------------------------------------------------- the number of common errors
+def heldout_error(con, c, sd, R):
+    """The analysis-scale fit's squared error against a held-out year's windowed correlations R (365, m, m): the sum
+    over days and pairs of (the structure's analysis-scale correlation - R)^2, the loss the fit minimises (fit_day).
+    Entries undefined in the held-out year (a series constant within a window, as zero flow can make it) are left
+    out, the same for every structure compared."""
+    m = len(con.names)
+    iu = np.triu_indices(m, 1)
+    M = model_analysis(c, sd, con.day_corr()[:, :m, :m])
+    e = (M - R)[:, iu[0], iu[1]]
+    return float(np.nansum(e ** 2))
+
+
+def _cv_setup(bench, g, seed):
+    """What every fold of one basin's choice shares: the construction, its Hermite map, the record (or a record
+    generated from the construction with the given seed) standardized as the targets are, and the start."""
+    from validation.synthetic.season_spline import standardized
+    con = CN.Construction(g)
+    floor = float(con.meta["own_variance_floor"])
+    df = read_record(bench, g, con.names)
+    if seed is not None:                      # a record of the same length generated from the construction
+        dates, Q = CN.realization(con, int(round(len(df) / 365.25)), seed)
+        df = pd.DataFrame(Q[:, :len(con.names)], index=dates, columns=con.names)
+    c, sd = coefficients(con)
+    day = CN.calendar_day(df.index)
+    wy = df.index.year.to_numpy() + (df.index.month.to_numpy() >= 10)
+    y = np.sqrt(np.clip(df[con.names].to_numpy(float), 0, None))
+    U = np.column_stack([standardized(y[:, i], day, wy) for i in range(y.shape[1])])
+    return dict(con=con, rmax=math.sqrt(1 - floor), c=c, sd=sd, day=day, wy=wy, U=U, r0=sameday_rows(con))
+
+
+_CV = {}
+
+
+def _cv_fold(job):
+    """One fold and one number of common errors: the structure fitted on the analysis scale to the other years'
+    windowed correlations (fit_rows, started from the installed structure resized) and scored by the same loss on
+    the held-out year's own windowed correlations (heldout_error). Returns (basin, year, q, error, seconds)."""
+    bench, g, seed, w, q = job
+    key = (bench, g, seed)
+    if key not in _CV:
+        _CV.clear()
+        _CV[key] = _cv_setup(bench, g, seed)
+    S = _CV[key]
+    t0 = time.time()
+
+    def windows(keep):
+        with np.errstate(invalid="ignore", divide="ignore"):
+            return np.array([np.corrcoef(S["U"][keep & _window(S["day"], d)].T) for d in range(365)])
+    R, Rh = windows(S["wy"] != w), windows(S["wy"] == w)
+    fitted = with_rows(S["con"], fit_rows(S["c"], S["sd"], R, resized(S["r0"], q, S["rmax"]), S["rmax"]))
+    return g, int(w), q, heldout_error(fitted, S["c"], S["sd"], Rh), time.time() - t0
+
+
+def choose_common_errors(bench, basins, qs=(1, 2, 3, 4), seed=None, workers=1, log=print):
+    """The number of common errors in each basin by cross-validation over water years, with the one-standard-error
+    rule (Breiman et al., 1984) applied to paired folds (one_se_paired): for each water year left out, each number's
+    structure is fitted on the analysis scale to the other years' windowed correlations and scored by the same loss
+    on the held-out year's own windowed correlations: the out-of-sample error of the loss the fit minimises. The
+    seasons and day maps are the construction's, the same for every number compared. Every (basin, year, number) is
+    one job, spread over `workers` processes. seed: score a record generated from the construction (a self-test).
+    Returns {basin: (chosen number, {q: per-year held-out errors}, {q: (mean difference from the best, its paired
+    standard error)})}."""
+    from concurrent.futures import ProcessPoolExecutor
+    years = {}
+    for g in basins:
+        con = CN.Construction(g)
+        df = read_record(bench, g, con.names)
+        n = int(round(len(df) / 365.25))
+        idx = pd.date_range("1980-10-01", f"{1980 + n}-09-30", freq="D") if seed is not None else df.index
+        years[g] = np.unique(idx.year.to_numpy() + (idx.month.to_numpy() >= 10))
+    jobs = [(bench, g, seed, w, q) for g in basins for w in years[g] for q in qs]
+    # the longest jobs (more common errors) first, so the pool ends together
+    jobs.sort(key=lambda j: -j[4])
+    err = {g: {q: {} for q in qs} for g in basins}
+    from concurrent.futures import as_completed
+    log(f"{len(jobs)} fits over {workers} processes; each line prints as its fit finishes (the slowest first)")
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        for fut in as_completed([ex.submit(_cv_fold, j) for j in jobs]):
+            g, w, q, e, sec = fut.result()
+            err[g][q][w] = e
+            log(f"{g}: water year {w} left out, {q} common errors: held-out squared error {e:.2f} ({sec:.0f} s)")
+    out = {}
+    for g in basins:
+        e = {q: [err[g][q][w] for w in years[g]] for q in qs}
+        chosen, gaps = one_se_paired(e)
+        out[g] = (chosen, e, gaps)
+    return out
+
+
+def one_se_paired(err):
+    """The one-standard-error rule on paired folds: the smallest number whose mean held-out error exceeds the best
+    number's by less than one standard error of their fold-by-fold differences. Every number is scored on the same
+    held-out years, so the variation between years is common to all and cancels in the differences; the standard
+    error of one number's errors across years would include it and hide a consistent difference. Returns (chosen,
+    {q: (mean difference from the best, its standard error)})."""
+    mean = {q: float(np.mean(v)) for q, v in err.items()}
+    best = min(mean, key=mean.get)
+    gaps = {}
+    for q, v in err.items():
+        d = np.asarray(v, float) - np.asarray(err[best], float)
+        gaps[q] = (float(d.mean()), float(d.std(ddof=1) / math.sqrt(d.size)) if d.size > 1 else float("inf"))
+    chosen = min(q for q, (g, se) in gaps.items() if g <= se)
+    return chosen, gaps
 
 
 def simulated(con, draws, seed):
@@ -295,49 +435,6 @@ def simulated(con, draws, seed):
     return out
 
 
-def refit_ls(con, Ct, floor):
-    """The censored kind's factor structure closest to target score correlations Ct over all pairs (least squares,
-    each day, started from the current structure), rows below sqrt(1 - floor)."""
-    rmax = math.sqrt(1 - floor)
-    a0, b0, Cg0, psi0 = con.fit._params()
-    sd0 = np.sqrt(a0 ** 2 + b0 ** 2 + np.sum(Cg0 ** 2, 2) + psi0)
-    r0 = np.concatenate([a0[..., None], b0[..., None], Cg0], 2) / sd0[..., None]
-    m = r0.shape[1] + 1
-    iu = np.triu_indices(m, 1)
-    rr = np.zeros_like(r0)
-    for d in range(365):
-        res = lambda x: score_corr(rows(x.reshape(r0[d].shape), rmax))[iu] - Ct[d][iu]
-        o = optimize.least_squares(res, unrows(np.clip(r0[d], -0.999 * rmax, 0.999 * rmax), rmax).ravel(),
-                                   method="trf", xtol=1e-10, ftol=1e-10)
-        rr[d] = rows(o.x.reshape(r0[d].shape), rmax)
-    new = copy.deepcopy(con)
-    z = dict(a=rr[..., 0], b=rr[..., 1], Cg=rr[..., 2:], psi=1 - np.sum(rr ** 2, 2), cs=con.fit.cs, b_dry=con.fit.b_dry)
-    new.fit = CN._Fit(z, con.kind, con.w0)
-    new._owc = None
-    return new
-
-
-def fit_sameday_censored(bench, con, floor, iters=6, draws=2000, damping=0.8, log=print):
-    """The same-day structure of the basin with zero flow: each iteration moves every pair's score correlation by
-    damping times its remaining gap on the analysis scale (the construction's one-day simulation against the record's
-    targets, both smoothed over the year) and refits the structure (refit_ls)."""
-    m = len(con.names)
-    iu = np.triu_indices(m, 1)
-    R = smooth_targets(record_targets(bench, con))
-    cur = con
-    for it in range(iters):
-        Shat = smooth_targets(simulated(cur, draws, 100 + it))
-        log(f"{con.g}: iteration {it}: analysis-scale gap mean {np.abs(Shat - R)[:, iu[0], iu[1]].mean():.4f}")
-        Ct = np.array(cur.fit.corr()[:, :m, :m])
-        Ct[:, iu[0], iu[1]] += damping * (R - Shat)[:, iu[0], iu[1]]
-        Ct[:, iu[1], iu[0]] = Ct[:, iu[0], iu[1]]
-        Ct = np.clip(Ct, -0.995, 0.995)
-        for d in range(365):
-            np.fill_diagonal(Ct[d], 1.0)
-        cur = refit_ls(cur, Ct, floor)
-    return cur
-
-
 def floor_rule(bench, con):
     """The largest own-variance floor that leaves every member-pair target within the day maps' reach attainable:
     1 - the largest such target's score correlation (a member pair's score correlation is at most 1 - floor).
@@ -345,7 +442,7 @@ def floor_rule(bench, con):
     m = len(con.names)
     c, sd = coefficients(con)
     K = np.arange(1, c.shape[2] + 1)
-    R = smooth_targets(record_targets(bench, con))
+    R = record_targets(bench, con)
     best, where, beyond = 0.0, None, 0
     for d in range(365):
         for i in range(1, m):
@@ -438,9 +535,10 @@ def fit_transition(bench, con, dry=True, log=print, days=None, state=None):
                 joint = bvn_lower(cz[n][dp], cz[n][d], S1[i, i])
                 extra.append((joint - pp * pd_) / np.sqrt(pp * (1 - pp) * pd_ * (1 - pd_)) - D1[d, i])
             return np.r_[e, extra]
-        # with the zero-state targets the best fit can lie on the compatibility bound, reached only as G grows
-        # without limit: stop when a step lowers the cost by less than 1e-6 of itself
-        o = optimize.least_squares(res, G.ravel(), method="trf", xtol=1e-10, ftol=1e-6 if dz else 1e-10)
+        # a day's best fit can lie on the compatibility bound (with near-compatible targets, and with the zero-state
+        # targets), reached only as G grows without limit, where a tighter tolerance overflows G: on every day, stop
+        # when a step lowers the cost by less than 1e-6 of itself
+        o = optimize.least_squares(res, G.ravel(), method="trf", xtol=1e-10, ftol=1e-6)
         G = o.x.reshape(m, m)
         A[d] = sq[d] @ contraction(G) @ isq[dp]
         worst.append(float(np.abs(o.fun).max()))
@@ -634,8 +732,7 @@ def check(bench, g, steps, log=print, usgs=None):
         log(f"{g} floor rule: {f:.5f} (largest representable target {1 - f:.5f}, {where}; {beyond} member-pair-days "
             f"beyond reach); committed floor {meta_floor}")
     if "sameday" in steps:
-        new = (fit_sameday(bench, con, meta_floor, log) if con.kind == "gaussian"
-               else fit_sameday_censored(bench, con, meta_floor, log=log))
+        new = fit_sameday(bench, con, meta_floor, log)
         d = np.abs(new.fit.corr()[:, :m, :m] - con.fit.corr()[:, :m, :m])
         log(f"{g} same-day refit from the committed structure: score correlations move by at most {d.max():.4f} "
             f"(mean {d.mean():.5f})")
@@ -658,9 +755,31 @@ def main(argv=None):
                    "also rebuild the observations' season and zero share from the full USGS record")
     p.add_argument("--steps", nargs="+", default=["maps", "floor", "sameday", "transition", "nulls"],
                    choices=["maps", "floor", "sameday", "transition", "nulls"])
+    p = sub.add_parser("choose", help="the number of common errors by cross-validation over water years (one-SE rule)")
+    p.add_argument("--bench", required=True)
+    p.add_argument("--basins", nargs="+", default=CN.BASINS)
+    p.add_argument("--qs", nargs="+", type=int, default=[1, 2, 3, 4])
+    p.add_argument("--self-test", type=int, default=None, metavar="SEED",
+                   help="score a record generated from the installed construction (seed SEED, the record's length) "
+                        "instead of the record: the rule should choose the construction's own number")
+    p.add_argument("--out", required=True, help="CSV of every held-out squared error, appended per basin")
+    p.add_argument("--workers", type=int, default=1, help="processes: every (basin, year, number) is one job")
     a = ap.parse_args(argv)
-    for g in a.basins:
-        check(a.bench, g, a.steps, log=lambda s: print(s, flush=True), usgs=a.usgs)
+    if a.cmd == "check":
+        for g in a.basins:
+            check(a.bench, g, a.steps, log=lambda s: print(s, flush=True), usgs=a.usgs)
+    else:
+        res = choose_common_errors(a.bench, a.basins, tuple(a.qs), a.self_test, a.workers,
+                                   log=lambda s_: print(s_, flush=True))
+        for g, (chosen, ll, thr) in res.items():
+            rows = [dict(basin=g, self_test=a.self_test if a.self_test is not None else "", q=q, fold=i,
+                         heldout_error=v) for q, vs in ll.items() for i, v in enumerate(vs)]
+            pd.DataFrame(rows).to_csv(a.out, mode="a", header=not os.path.exists(a.out), index=False)
+            print(f"{g}: mean held-out squared error by number of common errors "
+                  + ", ".join(f"{q}: {np.mean(v):.1f}" for q, v in ll.items())
+                  + "; difference from the best (paired standard error): "
+                  + ", ".join(f"{q}: {gg:.3f} ({se:.3f})" for q, (gg, se) in thr.items())
+                  + f"; chosen {chosen}", flush=True)
 
 
 if __name__ == "__main__":

@@ -341,6 +341,26 @@ def test_sample_independence_is_reported_for_evenly_spaced_samples_only():
     assert samples_independent(events, [rng.standard_normal(500)]) is None
 
 
+def test_sample_independence_reports_each_series_lag_in_order():
+    from model_selection.statistics.significance.block_length import samples_independent
+    rng = np.random.default_rng(25)
+    t = np.arange(2000)
+    d = samples_independent(t, [rng.standard_normal(2000), ar1(2000, 20, rng), rng.standard_normal(2000)])
+    assert len(d["series_lags"]) == 3 and d["grid_step"] == 1.0
+    assert d["series_lags"][1] > 1 and d["series_lags"][0] <= 1 and d["series_lags"][2] <= 1
+    assert d["decorrelation_lag"] == max(d["series_lags"])
+
+
+def test_cmi_names_the_series_that_remain_autocorrelated():
+    from model_selection.statistics.conditional_independence import CMITest
+    rng = np.random.default_rng(26)
+    n = 600
+    z = rng.standard_normal(n)
+    res = CMITest(workers=1).run({"white": rng.standard_normal(n), "persistent": ar1(n, 20, rng)},
+                                 rng.standard_normal(n), z[:, None], 19, rng, np.arange(n), 1)
+    assert res.dependence["dependent_series"] == ["persistent"]
+
+
 def test_cmi_records_whether_the_permuted_samples_are_independent():
     from model_selection.statistics.conditional_independence import CMITest
     rng = np.random.default_rng(24)

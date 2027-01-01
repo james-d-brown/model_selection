@@ -101,10 +101,15 @@ def realization(con, years, seed, split=SPLIT):
     return dates, Q, levels
 
 
-def relevant(con, cand, levels):
-    """What candidate `cand` depends on among the members' values: a key per sample."""
-    if cand == "N0":
+def relevant(con, cand, levels, parents=None):
+    """What candidate `cand` depends on among the members' values: a key per sample. parents: RF's final selection
+    (nulls.py; R1 counts as its member, NU as nothing)."""
+    if cand in ("N0", "NU"):
         return np.zeros(levels.shape[0], int)
+    if cand == "RF":
+        ms = sorted({con.nulls["r1_member"] if p == "R1" else p for p in (parents or [])} & set(con.names[1:]))
+        idx = [con.names[1:].index(m) for m in ms]
+        return levels[:, idx] @ (2 ** np.arange(len(idx))) if idx else np.zeros(levels.shape[0], int)
     if cand == "R1":
         return levels[:, con.names[1:].index(con.nulls["r1_member"])]
     if cand == "R2":
@@ -112,7 +117,7 @@ def relevant(con, cand, levels):
     return None
 
 
-def violations(con, dates, Q, levels, selected, candidates, lag):
+def violations(con, dates, Q, levels, selected, candidates, lag, names=None, parents=None):
     """Share of samples whose local-permutation partner (the tier's neighbour search on the seasonal phase and the
     selected formulations, standardized, with the Theiler window `lag`) differs in what each candidate depends on.
     {candidate: share} for the null candidates (members are not scored)."""
@@ -121,7 +126,8 @@ def violations(con, dates, Q, levels, selected, candidates, lag):
     from model_selection.statistics.conditional_independence.cmi import standardize
     from model_selection.statistics.significance.neighborhood import compute_neighbor_index
     ok = np.all(np.isfinite(Q), axis=1)                          # the record's complete rows, as the pipeline
-    cols = [seasonal_phase(dates)[ok]] + [prepare_series(Q[ok, con.series.index(s)])[:, None] for s in selected]
+    names = list(con.series) if names is None else list(names)
+    cols = [seasonal_phase(dates)[ok]] + [prepare_series(Q[ok, names.index(s)])[:, None] for s in selected]
     Z = standardize(np.hstack(cols))
     levels = levels[ok]
     t = np.flatnonzero(ok)
@@ -131,7 +137,7 @@ def violations(con, dates, Q, levels, selected, candidates, lag):
     partner = np.where(partner >= 0, partner, np.arange(partner.size))   # no partner: the sample keeps its value
     out = {}
     for c in candidates:
-        key = relevant(con, c, levels)
+        key = relevant(con, c, levels, parents)
         if key is not None:
             out[c] = float(np.mean(key != key[partner]))
     return out

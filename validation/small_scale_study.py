@@ -34,8 +34,9 @@ docker/README.md):
   persistence whether the persistent errors persist as their components do: the former AR(1)s, the
             components' own e-folding times and the components' correlograms (validation.persistence).
   fs        C11's fully synthetic test on the committed constructions (validation.fully_synthetic):
-            --first-seed N --seeds K realizations per basin, record, mode and start tier (--fs-starts), then
-            the known answers of the final selections and the scores. It refuses constructions that no
+            --first-seed N --seeds K realizations per basin, record, mode and start tier (--fs-starts), each
+            search followed by RF's round; R2's fixed round on the same realizations, for each start's tier and
+            version; then the known answers of the final selections and the scores. It refuses constructions that no
             longer match the code that builds them.
   summary   the rates so far, printed and written to summary.txt, and C11's measures round by round
             (scores.txt).
@@ -215,6 +216,21 @@ def fully_synthetic(p, a):
     common = ["--out", p["fs"], "--workers", str(a.workers)]
     FS.main(["run", *common, "--basins", *a.basins, "--seeds", *seeds, "--years", str(a.years),
              "--modes", *a.modes, "--starts", *a.fs_starts, "--threads", str(a.threads)])
+    # R2's fixed round (G.5.3, C11): the selection fixed at all the members, on the same realizations, in the tier
+    # and version of each start (the free-form version only uncensored)
+    from validation.fully_synthetic.construction import Construction
+    version = {"linear": ("linear", "method"), "nonlinear": ("nonlinear", "measure"),
+               "nonlinear_oracle": ("nonlinear", "oracle"), "cmi": ("cmi", "method"), "cmi_exact": ("cmi", "exact")}
+    for g in a.basins:
+        members = ",".join(Construction(g).names[1:])
+        for m in a.modes:
+            for start in a.fs_starts:
+                tier, ver = version[start]
+                if ver == "exact" and m != "uncensored":
+                    continue
+                FS.main(["round", *common, "--basin", g, "--tier", tier, "--version", ver, "--given", members,
+                         "--mode", m, "--years", str(a.years), "--first-seed", str(a.first_seed),
+                         "--seeds", str(a.seeds), "--threads", str(a.threads)])
     FS.main(["answers", *common])
     FS.main(["score", *common])
 

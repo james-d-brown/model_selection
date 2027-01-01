@@ -1,8 +1,8 @@
 """C11's round-level commission scoring on the fully synthetic ensemble.
 
 From the C11 draft (docs_update/methods_C11_redraft.md, G.6 C11, errors of commission, fully synthetic tests):
-each null adds nothing given its set by construction: N0 given any set, R1 once its member is selected, R2 once all
-the members are selected. Rounds are rebuilt from each run's kept result (validation.c11.scoring.rounds, the
+each null adds nothing given its set by construction: NU given any set, R1 once its member is selected (nulls.py; R2
+is tested only in its fixed round, the study's round command, and RF in its round after each search, runs.csv). Rounds are rebuilt from each run's kept result (validation.c11.scoring.rounds, the
 existing reconstruction: abandoned tiers' provisional rounds, rounds ended by an escalation for power, the
 committed tier's rounds).
 
@@ -36,8 +36,8 @@ from validation.c11.scoring import _bounds, redundant_acceptances, rounds
 def answer_of(con) -> dict:
     """The ensemble's answer in the form the existing round functions read."""
     members = list(con.names[1:])
-    return {"members": members, "nulls": ["N0"],
-            "sources": {"R1": [con.nulls["r1_member"]], "R2": members, "N0": []}}
+    return {"members": members, "nulls": ["NU"],
+            "sources": {"R1": [con.nulls["r1_member"]], "NU": []}}
 
 
 def _inaccuracy(result, r, candidate=None):
@@ -146,27 +146,31 @@ def rates(df: pd.DataFrame, alpha: float = 0.05, by=("basin", "mode", "start", "
 def exactness(con, result: dict, years: int, seed: int) -> dict:
     """The free-form version (freeform_exact.py): at each scored round, the largest share of samples whose
     local-permutation partner differs in what a scored candidate depends on; 0 where the tier's condition holds
-    exactly. The realization is rebuilt from its seed; the Theiler window is the run's dependence lag."""
+    exactly. The realization is rebuilt from its seed, with the search's formulations (nulls.ff_search_from); the
+    Theiler window is the run's dependence lag."""
     from validation.fully_synthetic import freeform_exact as FF
-    dates, Q, levels = FF.realization(con, years, seed)
+    from validation.fully_synthetic import nulls as NL
+    dates, Qcon, levels = FF.realization(con, years, seed)
+    names, Q = NL.ff_search_from(con, dates, Qcon, seed)
     lag = result.get("min_temporal_lag") or 1
-    nulls = ["R1", "R2", "N0"]
+    nulls = ["R1", "NU"]
     rs = rounds(result)
     members = set(con.names[1:])
     out = {}
     first = next((r for r in rs if members <= r["before"]), None)
     if first is not None:
         v = FF.violations(con, dates, Q, levels, sorted(first["before"]),
-                          [c for c in nulls if c not in first["before"]], lag)
+                          [c for c in nulls if c not in first["before"]], lag, names=names)
         out["fw_violation"] = max(v.values()) if v else 0.0
     r1 = next((r for r in rs if con.nulls["r1_member"] in r["before"] and "R1" not in r["before"]), None)
     if r1 is not None:
-        out["r1_violation"] = FF.violations(con, dates, Q, levels, sorted(r1["before"]), ["R1"], lag)["R1"]
+        out["r1_violation"] = FF.violations(con, dates, Q, levels, sorted(r1["before"]), ["R1"], lag,
+                                            names=names)["R1"]
     bw = next((b for b in result.get("pooled_backward") or []
                if not b.get("untestable") and members <= set(b.get("given") or [])), None)
     if bw is not None and bw["formulation"] in nulls:
         out["bw_violation"] = FF.violations(con, dates, Q, levels, sorted(bw["given"]), [bw["formulation"]],
-                                            lag)[bw["formulation"]]
+                                            lag, names=names)[bw["formulation"]]
     return out
 
 

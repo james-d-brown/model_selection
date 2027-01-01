@@ -642,18 +642,22 @@ def samples_independent(
 ) -> dict | None:
     """For samples on a regular grid, whether each series is
     indistinguishable from independent sampling: its decorrelation lag is one
-    grid step. None for samples not on a grid."""
+    grid step. None for samples not on a grid. `series_lags` gives each
+    series' decorrelation lag in timesteps (the largest over its columns), in
+    the order given, so a caller can name the series that are not independent."""
     layout = grid_layout(time_positions, grid_step)
     if layout is None:
         return None
     step, gi, length = layout
-    estimates = []
+    per_series = []
     for x in series:
         X = as2d(x)
-        estimates.extend(estimate_dependence(on_grid(X[:, j], gi, length), run_length) for j in range(X.shape[1]))
-    if not all(e.assessed for e in estimates):
+        per_series.append([estimate_dependence(on_grid(X[:, j], gi, length), run_length) for j in range(X.shape[1])])
+    if not all(e.assessed for est in per_series for e in est):
         return {"estimated": False, "too_few_to_assess": True, "n_samples": int(gi.size)}
-    worst = max(e.decorrelation_lag for e in estimates)
-    return {"estimated": True, "independent": worst <= 1, "decorrelation_lag": int(round(worst * step))}
+    lags = [max(e.decorrelation_lag for e in est) for est in per_series]
+    worst = max(lags)
+    return {"estimated": True, "independent": worst <= 1, "decorrelation_lag": int(round(worst * step)),
+            "series_lags": [int(round(g * step)) for g in lags], "grid_step": float(step)}
 
 

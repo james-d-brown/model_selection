@@ -7,21 +7,39 @@ pipeline, known answers on demand for the final sets reached, and the score.
   python -m validation.fully_synthetic.study score   --out DIR
 
 run      one realization per (basin, seed, years, mode, start tier): the construction's flows for `years` water years
-         (seed = the realization's seed and the pipeline's), the pipeline as in the semi-synthetic runs
+         (seed = the realization's seed and the pipeline's), with the search's formulations (nulls.py: the members,
+         R1 and NU; R2 only in its fixed round), the pipeline as in the semi-synthetic runs
          (validation.c11.semi_synthetic.config), the cascade started in each tier asked for (--starts: linear,
          nonlinear, cmi; SelectionConfig.cascade_start; nonlinear_oracle: the nonlinear start with the true
-         conditional means in the nonlinear tier's acceptance test, for the commission pass). Appends to DIR/runs.csv; finished rows are
-         skipped on a rerun.
-answers  for every final selection reached: each formulation's contribution on its own tier's scale (ondemand.py:
-         a member on the tier that accepted it, given the other members; a formulation outside the selection on
-         the tier whose last round declined it, given the selection), read from the run's kept result; and the
-         same for the faithfulness check on a stable random sample of the selections (--faithfulness-share).
+         conditional means in the nonlinear tier's acceptance test, for the commission pass). After each search,
+         RF's round (nulls.py): one round in the committed tier with the selection fixed at the final selection and
+         RF, built from it, as the only candidate (columns rf_*; not yet for the nonlinear_oracle and cmi_exact
+         starts). Appends to DIR/runs.csv; finished rows are skipped on a rerun.
+answers  for every final selection reached: each formulation's claimed contribution, to the conditional mean
+         (ondemand.py: a formulation outside the selection given the selection, a member given the other members;
+         a member the free-form tier accepted also on that tier's quantity), whatever tiers the search passed
+         through; and the same for the faithfulness check on a stable random sample of the selections
+         (--faithfulness-share).
          Cached in DIR/answer_cache.json; computed once, reused by every realization that needs it.
 score    DIR/realizations.csv (one row per realization: correct end point, false negatives and false positives with
          their sizes, each formulation's scoring tier, each member selected or not), DIR/summary.csv (rates by
          basin, mode, start tier, years), DIR/faithfulness_pairs.csv and DIR/faithfulness_summary.csv;
          the round-level commission scoring (commission.py) from the kept results: commission_realizations.csv and
-         commission_summary.csv (first sufficient round, backward pass, R1 round, any round).
+         commission_summary.csv (first sufficient round, reported; backward pass, R1 round, any round); RF's round
+         after each search, rf_summary.csv.
+round    one acceptance round per realization with the selection fixed (R2's fixed round: --given the five members;
+         or any set, for a targeted test, R2 then not a candidate): the tier's forward
+         selection continued from the fixed set (the carried steps of validation/c11/difficulty.extra_round), one
+         round, the remaining formulations as candidates, the run's settings (run_one). Each realization's winner,
+         whether it was accepted, its p-value and effect, and the samples; DIR/rounds/<name>.csv, a summary printed
+         (acceptances, exact 97.5% upper bound on the rate, against alpha).
+  python -m validation.fully_synthetic.study round --out DIR --basin G --tier cmi --given A,B,C [--mode uncensored]
+         [--years 20] [--first-seed 1] [--seeds 50] [--workers 2]
+record   the same pipeline, with the same settings, on the basins' real benchmark records (the observations and the
+         five members of BENCH/<gage>_benchmark_models.nc, no nulls), from the linear tier, uncensored and censored:
+         where each real record's search ends (its tiers, the selection), for comparison with the constructions'
+         runs. DIR/record/<gage>_<mode>.json.gz and .log, DIR/record/runs.csv.
+  python -m validation.fully_synthetic.study record  --out DIR --bench BENCH [--basins ...] [--modes ...] [--workers 2]
 """
 from __future__ import annotations
 
@@ -35,6 +53,7 @@ import traceback
 import numpy as np
 import pandas as pd
 
+from validation.fully_synthetic import nulls as NL
 from validation.fully_synthetic.construction import BASINS, Construction, realization
 
 KEY = ["basin", "seed", "years", "persistence", "mode", "start"]
@@ -73,19 +92,24 @@ def run_one(task):
             from validation.fully_synthetic import freeform_exact as FF
             if mode != "uncensored" or persistence != 1.0:
                 raise ValueError("the free-form version is uncensored, with independent samples")
-            dates, Q, _ = FF.realization(con, years, seed)
-            if np.isfinite(Q).all(axis=1).sum() > SelectionConfig().cmi_max_n:
+            dates, Qcon, levels = FF.realization(con, years, seed)
+            if np.isfinite(Qcon).all(axis=1).sum() > SelectionConfig().cmi_max_n:
                 raise ValueError("the free-form version's record must not exceed the tier's sample cap")
+            names, Q = NL.ff_search_from(con, dates, Qcon, seed)
         else:
-            dates, Q = realization(con, years, seed, persistence)
+            # the search's formulations (nulls.py): the members, R1 and NU
+            dates, Qcon = realization(con, years, seed, persistence)
+            names, Q = NL.search_from(con, dates, Qcon, seed)
+            levels = None
         s = lambda i: pd.Series(Q[:, i], index=dates)
-        data = BasinData(gage=g, formulations={n: s(i) for i, n in enumerate(con.series) if i > 0}, obs=s(0))
+        data = BasinData(gage=g, formulations={n: s(i) for i, n in enumerate(names) if i > 0}, obs=s(0))
         tier_start, oracle = START[start], None
         if tier_start == "nonlinear":
             # the nonlinear start (C11): the method's own search measures its regressions' inaccuracy against the
             # true conditional means; the oracle search uses them in the acceptance test (oracle_means.py)
             from validation.fully_synthetic.oracle_means import FSOracle
-            oracle = FSOracle(con, dates, Q, mode="replace" if start == "nonlinear_oracle" else "measure")
+            oracle = FSOracle(con, dates, Qcon, mode="replace" if start == "nonlinear_oracle" else "measure",
+                              extra={"NU": Q[:, names.index("NU")]})
         cfg = SelectionConfig(measure="cascade", cascade_start=tier_start, seed=seed, n_jobs=threads,
                               equivalence_checks=False, information_checks=False)
         res = run_pooled_analysis(data, cfg, censoring=Censoring(0.9) if mode == "censored" else None,
@@ -101,6 +125,8 @@ def run_one(task):
         if not res.committed_tier:
             raise RuntimeError("the cascade committed no tier")
         row.update(selected=";".join(sorted(res.selection.selected)), committed_tier=res.committed_tier, error="")
+        row.update(rf_round(con, dates, data, list(res.selection.selected), res.committed_tier, mode, seed, start,
+                            threads, Qcon=Qcon, levels=levels, lag=res.min_temporal_lag))
     except Exception as e:  # noqa: BLE001
         logging.getLogger(__name__).exception("run failed")
         row.update(selected="", committed_tier="", error=f"{type(e).__name__}: {e} | {traceback.format_exc()[-400:]}".replace("\n", " / "))
@@ -139,7 +165,52 @@ def cmd_run(a):
               log_path=lambda t: os.path.join(a.out, "results", t[0], _stem(t) + ".log"))
 
 
-COLUMNS = KEY + ["construction", "generator", "selected", "committed_tier", "error", "minutes", "peak_gb"]
+RF_COLUMNS = ["rf_tier", "rf_accepted", "rf_p_value", "rf_effect", "rf_n_samples", "rf_inaccuracy", "rf_violation",
+              "rf_note"]
+COLUMNS = KEY + ["construction", "generator", "selected", "committed_tier"] + RF_COLUMNS + ["error", "minutes",
+                                                                                            "peak_gb"]
+
+
+def rf_round(con, dates, data, selected, tier_name, mode, seed, start, threads, Qcon=None, levels=None,
+             lag=None) -> dict:
+    """RF's round after a search (G.5.3, C11): one round in the committed tier, with the selection fixed at the final
+    selection and RF, the mean of the selected formulations' flows times independent noise, as the only candidate.
+    RF is null given that selection by construction, so an acceptance is a false positive. In the nonlinear starts
+    the round has the search's oracle (nonlinear_oracle: the true conditional means in the acceptance test, RF's
+    included; nonlinear: measured), and its measured inaccuracy is recorded; in the free-form version (cmi_exact)
+    RF is built as that version's nulls are, and the share of samples whose permutation partner differs in what RF
+    depends on is recorded (0 where the tier's condition holds exactly)."""
+    out = dict(rf_tier=tier_name, rf_accepted="", rf_p_value="", rf_effect="", rf_n_samples="", rf_inaccuracy="",
+               rf_violation="", rf_note="")
+    if not selected:
+        return dict(out, rf_note="empty final selection: no RF")
+    try:
+        from model_selection.io.basin import BasinData
+        sel_flows = np.column_stack([data.formulations[f].to_numpy() for f in selected])
+        rf = NL.ff_rf_flow(sel_flows, seed) if start == "cmi_exact" else NL.rf_flow(con, dates, sel_flows, seed)
+        forms = {f: data.formulations[f] for f in selected}
+        forms["RF"] = pd.Series(rf, index=data.obs.index)
+        oracle = None
+        if START[start] == "nonlinear" and tier_name == "nonlinear":
+            from validation.fully_synthetic.oracle_means import FSOracle
+            oracle = FSOracle(con, dates, Qcon, mode="replace" if start == "nonlinear_oracle" else "measure",
+                              extra={"NU": data.formulations["NU"].to_numpy()},
+                              means={"RF": (rf, list(selected), sel_flows)})
+        r = fixed_round(BasinData(gage=data.gage, formulations=forms, obs=data.obs), selected, tier_name, mode, seed,
+                        threads, oracle=oracle)
+        out.update(rf_accepted=r["accepted"], rf_p_value=r["p_value"], rf_effect=r["effect"],
+                   rf_n_samples=r["n_samples"], rf_inaccuracy="" if r["inaccuracy"] is None else r["inaccuracy"])
+        if start == "cmi_exact":
+            from validation.fully_synthetic import freeform_exact as FF
+            Qrf = np.column_stack([data.obs.to_numpy(), sel_flows, rf])
+            v = FF.violations(con, dates, Qrf, levels, list(selected), ["RF"], lag or 1,
+                              names=["QObs"] + list(selected) + ["RF"], parents=list(selected))
+            out["rf_violation"] = v["RF"]
+        elif START[start] == "nonlinear" and tier_name != "nonlinear":
+            out["rf_note"] = f"the search ended in the {tier_name} tier: the round has no oracle"
+        return out
+    except Exception as e:  # noqa: BLE001
+        return dict(out, rf_note=f"RF round failed: {type(e).__name__}: {e}")
 
 
 def _stem(t):
@@ -205,7 +276,7 @@ def _scored(out, runs):
             raise SystemExit(f"{p}: the kept result's selection differs from runs.csv")
         if res.get("committed_tier") != r.committed_tier:
             raise SystemExit(f"{p}: the kept result's committed tier differs from runs.csv")
-        done.append((r, sel, O.scoring_tiers(res, Construction(r.basin).series[1:])))
+        done.append((r, sel, O.scoring_tiers(res, NL.search_formulations(Construction(r.basin)))))
     return done
 
 
@@ -338,15 +409,251 @@ def cmd_score(a):
         cr.to_csv(os.path.join(a.out, "commission_summary.csv"), index=False)
         with pd.option_context("display.width", 200, "display.max_columns", 40):
             print(cr.round(3).to_string(index=False))
+    # RF's round after each search (runs.csv rf_*): RF is null given the final selection, so each acceptance is a
+    # false positive; by basin, mode, start, years and the tier of the round, with the exact 97.5% upper bound
+    rfr = _runs(a.out)
+    if "rf_accepted" in rfr:
+        rfr = rfr[rfr.rf_accepted.astype(str).isin(["True", "False"])]
+    if "rf_accepted" in rfr and len(rfr):
+        from scipy import stats
+        rows = []
+        for key, grp in rfr.groupby(["basin", "mode", "start", "years", "rf_tier"]):
+            k, n = int((grp.rf_accepted.astype(str) == "True").sum()), len(grp)
+            rows.append(dict(zip(["basin", "mode", "start", "years", "rf_tier"], key), rounds=n, accepted=k,
+                             rate=k / n, upper_97_5=float(stats.beta.ppf(0.975, k + 1, n - k))))
+        rs_ = pd.DataFrame(rows)
+        rs_.to_csv(os.path.join(a.out, "rf_summary.csv"), index=False)
+        print("RF's round (null given the final selection):")
+        print(rs_.round(3).to_string(index=False))
     if len(t) and t.unsettled.astype(bool).any():
         print("NOTE: some sampled answers reached the draw cap with their side of the floor unsettled: "
               + ", ".join(sorted(set(";".join(t.unsettled).split(";")) - {""})))
 
 
+# ------------------------------------------------------------------------------------------------ round
+ROUND_COLUMNS = ["basin", "seed", "years", "mode", "tier", "version", "given", "winner", "accepted", "p_value",
+                 "effect", "n_samples", "inaccuracy", "violation", "candidates", "error", "minutes", "peak_gb"]
+
+
+def prepared(data, cfg, censoring):
+    """(sample, tiers) as run_pooled_analysis builds them for `data` with `cfg`, stopped before selection (the
+    pathway's own preparation and the stage's own cascade; as validation/c11/difficulty.prepared)."""
+    import model_selection.pipeline.pooled.pathway as pathway
+    from model_selection.selection.tiers import build_cascade
+
+    class _Stop(Exception):
+        pass
+    seen = {}
+
+    def grab(sample, selection, adequacy, multivariate, rng, tier_samples=None, **kw):
+        seen.update(sample=sample, selection=selection, adequacy=adequacy, multivariate=multivariate,
+                    tiers=tier_samples or {})
+        raise _Stop
+    real = pathway.run_selection_stage
+    pathway.run_selection_stage = grab
+    try:
+        pathway.run_pooled_analysis(data, cfg, censoring=censoring)
+    except _Stop:
+        pass
+    finally:
+        pathway.run_selection_stage = real
+    from model_selection.statistics.regression.kernel_residuals import set_low_rank
+    set_low_rank(seen["selection"].nonlinear_rank)
+    return seen["sample"], build_cascade(seen["selection"], seen["adequacy"], seen["multivariate"], seen["tiers"])
+
+
+def fixed_round(data, given, tier_name, mode, seed, threads, oracle=None) -> dict:
+    """One acceptance round in the tier `tier_name`, with the selection fixed at `given` and every other formulation
+    of `data` a candidate: the tier's forward selection continued from the fixed set (carried steps), with the run's
+    settings (run_one). Returns the round's winner, accepted, p_value, effect and n_samples."""
+    from model_selection.preprocessing.censoring import Censoring
+    from model_selection.selection import SelectionConfig
+    from model_selection.selection.greedy import SelectionStep, greedy_forward_selection
+    unknown = [f for f in given if f not in data.formulations]
+    if unknown:
+        raise ValueError(f"not formulations of the ensemble: {unknown}")
+    cfg = SelectionConfig(measure="cascade", cascade_start=START.get(tier_name, tier_name), seed=seed,
+                          n_jobs=threads, equivalence_checks=False, information_checks=False)
+    sample, tiers = prepared(data, cfg, Censoring(0.9) if mode == "censored" else None)
+    if oracle is not None:                  # the nonlinear tier's acceptance test, as run_selection_stage gives it
+        from model_selection.selection.stage import _set_oracle
+        _set_oracle(tiers, oracle)
+    tier = next(t for t in tiers if t.name == tier_name)
+    carried = [SelectionStep(formulation=f, association=0.0, p_value=0.0, accepted=True, n_selected_before=i,
+                             n_candidates_tested=0, dependence_lag=0, tier=tier_name) for i, f in enumerate(given)]
+    res = greedy_forward_selection(tier.sample or sample, tier, n_permutations=cfg.resolved_n_permutations,
+                                   alpha=cfg.alpha, rng=np.random.default_rng([int(seed), 104729]),
+                                   min_samples_per_dimension=cfg.min_samples_per_dimension,
+                                   carried_steps=carried, max_selected=len(given) + 1, information_checks=False)
+    if len(res.trajectory) <= len(given):
+        raise RuntimeError(f"no round ran after the fixed set: {res.stopped_reason}")
+    st = res.trajectory[len(given)]
+    o = (getattr(st, "dependence", None) or {}).get("oracle") if isinstance(getattr(st, "dependence", None), dict) \
+        else None
+    inacc = float(o["product_sqrt_n"].get(st.formulation, max(o["product_sqrt_n"].values()))) if o else None
+    return dict(winner=st.formulation, accepted=bool(st.accepted), p_value=float(st.p_value), effect=float(st.effect),
+                n_samples=len((tier.sample or sample).obs), inaccuracy=inacc)
+
+
+def round_one(task):
+    import warnings
+    warnings.simplefilter("ignore")
+    g, seed, years, mode, tier_name, given, threads, version = task
+    row = dict(basin=g, seed=seed, years=years, mode=mode, tier=tier_name, given=";".join(given))
+    t0 = time.time()
+    try:
+        from model_selection.io.basin import BasinData
+        from model_selection.parallel import set_workers
+        set_workers(threads)
+        con = Construction(g)
+        # the search's formulations (nulls.py); R2 is a candidate only in its fixed round, given all the members
+        with_r2 = all(m in given for m in con.names[1:])
+        oracle, levels = None, None
+        if version == "exact":               # the free-form version (freeform_exact.py): uncensored, independent
+            from validation.fully_synthetic import freeform_exact as FF
+            if mode != "uncensored" or tier_name != "cmi":
+                raise ValueError("the free-form version is uncensored and tested in the free-form tier")
+            dates, Qcon, levels = FF.realization(con, years, seed)
+            names, Q = NL.ff_search_from(con, dates, Qcon, seed, with_r2=with_r2)
+        else:
+            dates, Qcon = realization(con, years, seed)
+            names, Q = NL.search_from(con, dates, Qcon, seed, with_r2=with_r2)
+        if version in ("oracle", "measure"):  # the nonlinear tier with the true conditional means (or measured)
+            if tier_name != "nonlinear":
+                raise ValueError("the oracle is for the nonlinear tier")
+            from validation.fully_synthetic.oracle_means import FSOracle
+            means = {}
+            if with_r2:
+                mf = np.column_stack([Q[:, names.index(m)] for m in con.names[1:]])
+                means["R2"] = (Q[:, names.index("R2")], list(con.names[1:]), mf)
+            oracle = FSOracle(con, dates, Qcon, mode="replace" if version == "oracle" else "measure",
+                              extra={"NU": Q[:, names.index("NU")]}, means=means)
+        s = lambda i: pd.Series(Q[:, i], index=dates)
+        data = BasinData(gage=g, formulations={n: s(i) for i, n in enumerate(names) if i > 0}, obs=s(0))
+        r = fixed_round(data, given, tier_name, mode, seed, threads, oracle=oracle)
+        r["inaccuracy"] = "" if r["inaccuracy"] is None else r["inaccuracy"]
+        if version == "exact":
+            from validation.fully_synthetic import freeform_exact as FF
+            cands = [c for c in names[1:] if c not in given]
+            v = FF.violations(con, dates, Q, levels, list(given), cands, 1, names=names)
+            r["violation"] = max(v.values()) if v else 0.0
+        row.update(r, version=version, candidates=";".join(c for c in data.formulations if c not in given), error="")
+    except Exception as e:  # noqa: BLE001
+        import logging
+        logging.getLogger(__name__).exception("round failed")
+        row.update(winner="", accepted="", p_value="", effect="", n_samples="", inaccuracy="", violation="",
+                   version=version, candidates="", error=f"{type(e).__name__}: {e}")
+    row["minutes"] = round((time.time() - t0) / 60, 2)
+    return row
+
+
+def cmd_round(a):
+    from scipy import stats
+    given = [f for f in a.given.split(",") if f]
+    name = (f"{a.basin}_{a.mode}_{a.tier}{'' if a.version == 'method' else '_' + a.version}_y{a.years}"
+            f"_given_{'+'.join(given)}")
+    os.makedirs(os.path.join(a.out, "rounds"), exist_ok=True)
+    path = os.path.join(a.out, "rounds", name + ".csv")
+    done = set()
+    if os.path.exists(path):
+        r = pd.read_csv(path, dtype={"basin": str}, keep_default_na=False)
+        done = {int(x) for x, e in zip(r.seed, r.error) if not e}
+    tasks = [(a.basin, sd, a.years, a.mode, a.tier, given, a.threads, a.version)
+             for sd in range(a.first_seed, a.first_seed + a.seeds) if sd not in done]
+    print(f"{len(tasks)} targeted rounds to do: {name} ({a.workers} workers)", flush=True)
+    from model_selection.batch import run_tasks
+    run_tasks(tasks, round_one, path, ROUND_COLUMNS, a.workers,
+              describe=lambda row: f"seed {row['seed']}: " + (row.get("error") or
+                  f"winner {row.get('winner')}, {'ACCEPTED' if row.get('accepted') else 'not accepted'} "
+                  f"(p {row.get('p_value')}, effect {row.get('effect')}, {row.get('n_samples')} samples)"),
+              name=lambda t: f"{t[0]} seed {t[1]} {t[4]} round given {'+'.join(t[5])}",
+              task_row=lambda t: dict(basin=t[0], seed=t[1], years=t[2], mode=t[3], tier=t[4], version=t[7],
+                                      given=";".join(t[5])),
+              log_path=lambda t: os.path.join(a.out, "rounds", f"{name}_s{t[1]}.log"))
+    r = pd.read_csv(path, dtype={"basin": str}, keep_default_na=False)
+    r = r[r.error == ""]
+    # A formulation is scored as a null only where it is exactly null given the fixed set (nulls.exact_nulls): NU
+    # always, R1 once its member is in the set, R2 once every member is. Any other formulation is a candidate here,
+    # whose acceptance is judged against the method's claim (its contribution and the floor), not against alpha.
+    nulls = NL.exact_nulls(Construction(a.basin), given)
+    n = len(r); acc = r[r.accepted.astype(str) == "True"]
+    false = acc[acc.winner.isin(nulls)]
+    upper = stats.beta.ppf(0.975, len(false) + 1, n - len(false)) if n else float("nan")
+    print(f"{name}: exactly null given the set: {', '.join(nulls) or 'none'}. {len(false)} of {n} rounds accepted "
+          f"one of them (exact 97.5% upper bound on the rate {upper:.3f}; alpha 0.05). Candidates accepted "
+          f"(not nulls here; judged against the claim): {dict(acc[~acc.winner.isin(nulls)].winner.value_counts())}",
+          flush=True)
+
+
+# ------------------------------------------------------------------------------------------------ record
+RECORD_COLUMNS = ["basin", "mode", "selected", "committed_tier", "tiers", "error", "minutes", "peak_gb"]
+
+
+def record_data(bench, g):
+    """The basin's real benchmark record as BasinData: the observations and the five members, every day of the file
+    (missing values stay missing; the pipeline handles gaps)."""
+    import xarray as xr
+    from model_selection.io.basin import BasinData
+    df = xr.open_dataset(os.path.join(bench, f"{g}_benchmark_models.nc")).to_dataframe()
+    df.index = pd.to_datetime(df.index)
+    members = [n for n in Construction(g).names if n != "QObs"]
+    return BasinData(gage=g, formulations={n: df[n].astype(float) for n in members}, obs=df["QObs"].astype(float))
+
+
+def record_one(task):
+    import warnings
+    warnings.simplefilter("ignore")
+    g, mode, bench, threads, out_dir = task
+    row = dict(basin=g, mode=mode)
+    t0 = time.time()
+    try:
+        from model_selection.parallel import set_workers
+        from model_selection.pipeline.pooled.pathway import run_pooled_analysis
+        from model_selection.preprocessing.censoring import Censoring
+        from model_selection.selection import SelectionConfig
+        set_workers(threads)
+        # the settings of the constructions' runs (run_one), from the linear tier
+        cfg = SelectionConfig(measure="cascade", cascade_start="linear", seed=1, n_jobs=threads,
+                              equivalence_checks=False, information_checks=False)
+        res = run_pooled_analysis(record_data(bench, g), cfg, censoring=Censoring(0.9) if mode == "censored" else None)
+        import gzip
+        from model_selection.pipeline.results import pooled_result_to_dict
+        d = pooled_result_to_dict(res)
+        with gzip.open(os.path.join(out_dir, "record", f"{g}_{mode}.json.gz"), "wt", encoding="utf-8") as fh:
+            json.dump(d, fh, default=str)
+        traj = d.get("pooled_trajectory") or []
+        row.update(selected=";".join(sorted(d.get("pooled_selected") or [])), committed_tier=d.get("committed_tier"),
+                   tiers=";".join(f"{st['formulation']}:{st.get('tier')}" for st in traj if st.get("accepted")),
+                   error="")
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).exception("run failed")
+        row.update(selected="", committed_tier="", tiers="", error=f"{type(e).__name__}: {e}")
+    row["minutes"] = round((time.time() - t0) / 60, 2)
+    return row
+
+
+def cmd_record(a):
+    os.makedirs(os.path.join(a.out, "record"), exist_ok=True)
+    path = os.path.join(a.out, "record", "runs.csv")
+    done = set()
+    if os.path.exists(path):
+        r = pd.read_csv(path, dtype={"basin": str}, keep_default_na=False)
+        done = {(b, m) for b, m, e in zip(r.basin, r["mode"], r.error) if not e}
+    tasks = [(g, m, a.bench, a.threads, a.out) for g in a.basins for m in a.modes if (g, m) not in done]
+    print(f"{len(tasks)} real-record runs to do ({a.workers} workers, {a.threads} thread(s) each)", flush=True)
+    from model_selection.batch import run_tasks
+    run_tasks(tasks, record_one, path, RECORD_COLUMNS, a.workers,
+              describe=lambda row: f"{row['basin']} {row['mode']} (real record): "
+                                   + (row.get("error") or f"selected {row.get('selected') or '(none)'}, ended in {row.get('committed_tier')}"),
+              name=lambda t: f"{t[0]} {t[1]} real record", task_row=lambda t: dict(basin=t[0], mode=t[1]),
+              log_path=lambda t: os.path.join(a.out, "record", f"{t[0]}_{t[1]}.log"))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("run", "answers", "score"):
+    for name in ("run", "answers", "score", "record", "round"):
         p = sub.add_parser(name)
         p.add_argument("--out", required=True)
         p.add_argument("--workers", type=int, default=4)
@@ -363,10 +670,28 @@ def main(argv=None):
             p.add_argument("--starts", nargs="+", default=["linear", "nonlinear", "nonlinear_oracle", "cmi", "cmi_exact"],
                            choices=list(START))
             p.add_argument("--threads", type=int, default=2)
+        if name == "round":
+            p.add_argument("--basin", required=True)
+            p.add_argument("--tier", required=True, choices=["linear", "nonlinear", "cmi"])
+            p.add_argument("--version", default="method", choices=["method", "oracle", "measure", "exact"],
+                           help="method: the method's own round; oracle: the nonlinear tier with the true conditional "
+                                "means in its acceptance test (measure: its own regressions, their inaccuracy "
+                                "measured); exact: the free-form version (freeform_exact.py), free-form tier")
+            p.add_argument("--given", required=True, help="the fixed selection, comma-separated")
+            p.add_argument("--mode", default="uncensored", choices=["uncensored", "censored"])
+            p.add_argument("--years", type=int, default=20)
+            p.add_argument("--first-seed", type=int, default=1)
+            p.add_argument("--seeds", type=int, default=50)
+            p.add_argument("--threads", type=int, default=2)
+        if name == "record":
+            p.add_argument("--bench", required=True, help="the folder of <gage>_benchmark_models.nc")
+            p.add_argument("--basins", nargs="+", default=BASINS)
+            p.add_argument("--modes", nargs="+", default=["uncensored", "censored"])
+            p.add_argument("--threads", type=int, default=2)
     a = ap.parse_args(argv)
     if hasattr(a, "basins"):
         a.basins = [b.zfill(8) for b in a.basins]
-    {"run": cmd_run, "answers": cmd_answers, "score": cmd_score}[a.cmd](a)
+    {"run": cmd_run, "answers": cmd_answers, "score": cmd_score, "record": cmd_record, "round": cmd_round}[a.cmd](a)
 
 
 if __name__ == "__main__":

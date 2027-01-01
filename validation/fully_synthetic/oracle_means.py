@@ -18,9 +18,13 @@ censoring falls on a node boundary.
 The basin with zero flow (censored kind): the zero-flow engine's posterior of (T, Z_c, S) given what the set's
 series show (zero_answers.ZeroBasin.condition, or condition_mix when R2 is involved), with the target's value
 integrated on its kink nodes (the day map's plotting positions, the zero threshold and the censoring score), and a
-drying candidate's dry atom. N0 is independent of everything: given any set its distribution is its day's.
+drying candidate's dry atom. N0 and NU are independent of everything: given any set, each one's distribution is its
+day's (NU's is its member's: nulls.py). R2 and RF (nulls.py) are the mean of their parents' flows times independent
+gamma noise of mean one whose shape falls with that mean: given all their parents, each one's distribution is that
+mean times the gamma law, exactly; they are only ever candidates (their fixed rounds), never conditioned on.
 
-  oracle = FSOracle(con, dates, Q, mode="replace")          # Q: flows of con.series, as realization returns
+  oracle = FSOracle(con, dates, Q, mode="replace", extra={"NU": nu})   # Q: flows of con.series, as realization
+                                                                        # returns; extra: NU's flows (nulls.py)
   run_pooled_analysis(data, cfg, censoring=..., oracle=oracle)
 """
 from __future__ import annotations
@@ -36,7 +40,8 @@ _U, _UW = np.polynomial.legendre.leggauss(32)
 
 
 class FSOracle:
-    def __init__(self, con, dates, Q, mode="replace", width=0.1):
+    def __init__(self, con, dates, Q, mode="replace", width=0.1, extra=None, means=None):
+        """extra: {"NU": flows}; means: {name: (flows, parents, parents' flows (n, k))} for R2 and RF (nulls.py)."""
         from model_selection.preprocessing.seasonal import seasonal_phase
         from model_selection.preprocessing.transforms import prepare_series
         if mode not in ("replace", "measure"):
@@ -44,9 +49,28 @@ class FSOracle:
         self.con, self.mode, self.width = con, mode, width
         self.day = calendar_day(dates)
         self.phase = seasonal_phase(dates)
-        self.names = list(con.series)
-        self.y = {n: np.sqrt(Q[:, i]) for i, n in enumerate(self.names)}          # analysis scale of the maps
-        self.x = {n: prepare_series(Q[:, i]) for i, n in enumerate(self.names)}   # as the pipeline sees it
+        extra = dict(extra or {})
+        if set(extra) - {"NU"}:
+            raise ValueError(f"the oracle knows no extra series {sorted(set(extra) - {'NU'})}")
+        means = dict(means or {})
+        if set(means) - {"R2", "RF"}:
+            raise ValueError(f"the oracle knows no mean-times-noise null {sorted(set(means) - {'R2', 'RF'})}")
+        # R2 given here is the search's (nulls.py), which replaces the construction's normal-score R2
+        self.names = [n for n in con.series if n not in means] + list(extra) + list(means)
+        cols = {n: Q[:, i] for i, n in enumerate(con.series)}
+        cols.update({n: np.asarray(v, float) for n, v in extra.items()})
+        cols.update({n: np.asarray(v[0], float) for n, v in means.items()})
+        # each mean-times-noise null: its parents and the mean it multiplies (nulls.mean_times_noise), with the
+        # median positive mean that sets the noise's shape
+        self.means = {}
+        for n, (_, parents, pf) in means.items():
+            level = np.asarray(pf, float).reshape(len(cols[n]), -1).mean(axis=1)
+            pos = level[level > 0]
+            self.means[n] = dict(parents=list(parents), level=level, med=float(np.median(pos)) if pos.size else 1.0)
+        # the series independent of everything, with the series whose day distribution each one has
+        self.indep = {"N0": "N0", **({"NU": con.nulls["r1_member"]} if "NU" in extra else {})}
+        self.y = {n: np.sqrt(cols[n]) for n in self.names}          # analysis scale of the maps
+        self.x = {n: prepare_series(cols[n]) for n in self.names}   # as the pipeline sees it
         self.affine = {}
         for n in self.names:                                                     # x = (y - a) / b, exactly
             b, a = np.polyfit(self.x[n], self.y[n], 1)
@@ -102,7 +126,9 @@ class FSOracle:
     def conditional_distribution(self, X, conditioning, time_positions):
         rows = np.asarray(time_positions).astype(int)
         target, thr = self._target(X, rows)
-        given = [n for n in self._given(conditioning, rows) if n != "N0"]    # N0 is independent of everything
+        given = [n for n in self._given(conditioning, rows) if n not in self.indep]   # independent of everything
+        if any(n in self.means for n in given):
+            raise ValueError("a mean-times-noise null (R2, RF) is only ever a candidate, never conditioned on")
         if target in given:
             raise ValueError(f"{target} is both the target and in the conditioning set")
         key = (target, tuple(sorted(given)), thr, hash(rows.tobytes()), rows.size)
@@ -111,8 +137,10 @@ class FSOracle:
         self.calls += 1
         a, b = self.affine[target]
         ythr = None if thr is None else a + b * thr
-        if target == "N0":
-            y, w = self._n0(rows, ythr)
+        if target in self.indep:
+            y, w = self._n0(rows, ythr, self.indep[target])
+        elif target in self.means:
+            y, w = self._mean_null(target, given, rows, ythr)
         elif self.zero:
             y, w = self._zero(target, given, rows, ythr)
         else:
@@ -140,7 +168,7 @@ class FSOracle:
         return np.hstack([lo, hi]), np.hstack([0.5 * cut[:, None] * _UW, 0.5 * (1 - cut)[:, None] * _UW])
 
     def _gauss(self, target, given, rows, ythr):
-        ser = self.names
+        ser = list(self.con.series)                 # the order of day_corr_all's rows
         it = ser.index(target)
         ig = [ser.index(n) for n in given]
         S = np.column_stack([self._score(n, rows) for n in given]) if given else np.zeros((rows.size, 0))
@@ -169,21 +197,45 @@ class FSOracle:
         return Y, W
 
     # ------------------------------------------------------------------ N0 (independent of everything)
-    def _n0(self, rows, ythr):
-        """N0's day distribution: an atom at zero of the day's share of zero flow (none in a perennial basin),
-        then the observations' wet map on Gauss-Legendre nodes in probability."""
+    def _n0(self, rows, ythr, series="N0"):
+        """The day distribution of a series independent of everything (N0: the observations'; NU: its member's): an
+        atom at zero of the day's share of zero flow (none in a perennial basin), then the wet map on Gauss-Legendre
+        nodes in probability."""
         days = self.day[rows]
         u, wu = self._nodes_u(np.full(1, 0.5))
         u, wu = u.ravel(), wu.ravel()
         Y = np.empty((rows.size, u.size + 1)); W = np.empty_like(Y)
-        p0 = self.con.pzero["N0"]
+        p0 = self.con.pzero[series]
         for d in np.unique(days):
             sel = days == d
-            y = np.r_[0.0, self.con.daymap("N0", d).value(u, sf=1 - u)]
+            y = np.r_[0.0, self.con.daymap(series, d).value(u, sf=1 - u)]
             w = np.r_[p0[d], (1 - p0[d]) * wu]
             Y[sel] = (y if ythr is None else np.maximum(y, ythr))[None, :]
             W[sel] = w[None, :]
         return Y, W
+
+    # ------------------------------------------------------------------ R2 and RF (the mean of their parents times noise)
+    def _mean_null(self, target, given, rows, ythr):
+        """Given all its parents, the null's value is sqrt(level * g), g gamma of mean one and shape
+        k = 1.5 + 6.5 / (1 + level / median): nodes in probability split where the value reaches the censoring
+        threshold. A day whose level is zero gives zero."""
+        m = self.means[target]
+        missing = [p for p in m["parents"] if p not in given]
+        if missing:
+            raise ValueError(f"{target}'s distribution is known only given all its parents; missing {missing}")
+        level = m["level"][rows]
+        k = 1.5 + 6.5 / (1.0 + level / m["med"])
+        safe = np.where(level > 0, level, 1.0)
+        if ythr is None:
+            cut = np.full(rows.size, 0.5)
+        else:
+            cut = stats.gamma.cdf(ythr ** 2 / safe * k, k)
+        u, wu = self._nodes_u(cut)
+        g = stats.gamma.ppf(np.clip(u, 1e-15, 1 - 1e-15), k[:, None]) / k[:, None]
+        y = np.sqrt(np.where(level[:, None] > 0, level[:, None] * g, 0.0))
+        if ythr is not None:
+            y = np.maximum(y, ythr)
+        return y, wu
 
     # ------------------------------------------------------------------ the basin with zero flow
     def _engine(self, ythr_by_series):

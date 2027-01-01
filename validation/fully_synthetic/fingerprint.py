@@ -16,7 +16,7 @@ import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ANSWER_MODULES = ("answers", "zero_answers", "censored_ff", "construction", "flowmap")
-GENERATOR_MODULES = ("construction", "flowmap", "freeform_exact")
+GENERATOR_MODULES = ("construction", "flowmap", "freeform_exact", "nulls")
 _ids = {}
 
 
@@ -126,10 +126,10 @@ def generator_code_id():
 # this fingerprint when it is built, so a change to any of it shows the committed constructions as stale
 # (Construction.stale) until they are rebuilt. The checks in build.py (check, check_day_maps, check_observations,
 # tolerance_change) are not part of it.
-BUILD_FUNCTIONS = ("HALF", "K_HERMITE", "HARMONICS", "SMOOTH", "MIN_FLOOR", "read_record", "_standardized", "_window",
-                   "record_targets", "record_lag1", "record_dry_lag1", "smooth_targets", "_hermite_basis",
+BUILD_FUNCTIONS = ("HALF", "K_HERMITE", "SMOOTH", "MIN_FLOOR", "read_record", "_standardized", "_window",
+                   "record_targets", "record_lag1", "record_dry_lag1", "_hermite_basis",
                    "hermite_coefficients", "hermite_censored", "coefficients", "model_analysis", "invert", "rows",
-                   "unrows", "score_corr", "fit_day", "fit_sameday", "simulated", "refit_ls", "fit_sameday_censored",
+                   "unrows", "score_corr", "fit_day", "sameday_rows", "with_rows", "resized", "fit_rows", "fit_sameday",
                    "floor_rule", "contraction", "_GL_X", "bvn_lower", "fit_transition", "corr_ds", "gamma_noise", "size",
                    "calibrate_nulls")
 CONSTRUCTION_FUNCTIONS = ("N_DAYS", "ar_parts", "smoothing", "_w0_value", "_Fit", "Construction", "calendar_day",

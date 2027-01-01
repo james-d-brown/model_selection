@@ -191,10 +191,14 @@ def _dependence_flags(where: str, sources: list[tuple[str, dict | None]]) -> lis
         if not dep or not dep.get("estimated"):
             continue
         if dep.get("independent") is False:
+            named = dep.get("dependent_series")
             flags.append({"code": "dependent_samples_permuted", "message": (
                 f"{where}, {what}: the local permutation treats samples as "
-                "exchangeable, but they remain autocorrelated (decorrelation lag "
-                f"{dep.get('decorrelation_lag')} timesteps); the null may be too narrow.")})
+                "exchangeable, but "
+                + (f"{', '.join(named)} remain{'s' if len(named) == 1 else ''} autocorrelated at the samples' "
+                   f"spacing (largest decorrelation lag {dep.get('decorrelation_lag')} timesteps)" if named else
+                   f"they remain autocorrelated (decorrelation lag {dep.get('decorrelation_lag')} timesteps)")
+                + "; the null may be too narrow.")})
             continue
         if dep.get("few_blocks"):
             flags.append({"code": "few_blocks", "message": (

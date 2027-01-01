@@ -130,6 +130,11 @@ class CMITest(ConditionalIndependenceTest):
         else:
             dependence = samples_independent(time_positions, [obs] + [candidates[nm] for nm in names],
                                              self.run_length, grid_step)
+            if dependence and dependence.get("series_lags") is not None:
+                # name the series that stay autocorrelated at the samples' spacing (decorrelation beyond one step)
+                labels = ["observations"] + list(names)
+                dependence["dependent_series"] = [lab for lab, lag in zip(labels, dependence["series_lags"])
+                                                  if lag > dependence["grid_step"]]
         permute = self._permuter(scaled_conditioning, n, time_positions,
                                  dependence_lag if block is None else block)
         return scaled, scaled_conditioning, names, n, k, estimator, observed, block, dependence, permute

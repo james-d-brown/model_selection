@@ -84,6 +84,14 @@ def test_dependent_samples_in_a_local_permutation_produce_a_review_flag():
     assert "300" in flags[0]["message"]
 
 
+def test_the_dependent_samples_flag_names_the_series():
+    result = _pooled(False)
+    result.selection.trajectory[0].dependence = {"estimated": True, "independent": False, "decorrelation_lag": 132,
+                                                 "dependent_series": ["HBV_ub"]}
+    message = review_flags(result)[0]["message"]
+    assert "HBV_ub remains autocorrelated" in message and "132" in message
+
+
 def test_few_blocks_produces_a_labelled_heuristic_flag():
     result = _pooled(False)
     # On a grid the flag follows the expected shortfall of the null's variance, persistence / bandwidth

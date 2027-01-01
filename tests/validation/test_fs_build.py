@@ -32,12 +32,6 @@ def test_rows_respect_the_floor_and_invert():
     assert np.linalg.eigvalsh(C).min() > 0
 
 
-def test_smooth_targets_keeps_a_constant_and_symmetry():
-    R = np.tile(np.array([[1, 0.6, 0.3], [0.6, 1, 0.5], [0.3, 0.5, 1]]), (365, 1, 1))
-    S = B.smooth_targets(R)
-    assert np.allclose(S, R) and np.allclose(S, S.transpose(0, 2, 1))
-
-
 def test_invert_round_trip_and_reach():
     K = np.arange(1, 6)
     coef = np.array([0.8, 0.1, 0.05, 0.02, 0.01])            # sum 0.98: the reach at rho = 1
@@ -141,3 +135,44 @@ def test_observations_check_reads_a_camels_record(tmp_path):
     dm, ds, dp, ny = B.check_observations(str(tmp_path), Con)
     assert ny == 20 and dm < 1e-6 and ds < 1e-6 and dp < 1e-9
     assert Con.pzero["QObs"][220] > 0.3 and Con.pzero["QObs"][20] < 0.01
+
+
+def test_the_structure_round_trips_and_resizes_within_the_floor():
+    import math
+    from validation.fully_synthetic import construction as CN
+    for g in ("01139000", "11124500"):
+        con = CN.Construction(g)
+        rr = B.sameday_rows(con)
+        assert np.abs(B.with_rows(con, rr).fit.corr() - con.fit.corr()).max() < 1e-12
+        rmax = math.sqrt(1 - float(con.meta["own_variance_floor"]))
+        assert np.array_equal(B.resized(rr, rr.shape[2] - 1, rmax), rr)
+        assert np.array_equal(B.resized(rr, 1, rmax), rr[..., :2])
+        big = B.resized(rr, 4, rmax)
+        assert big.shape[2] == 5 and np.linalg.norm(big, axis=2).max() < rmax
+        kept = np.linalg.norm(np.concatenate([rr, big[..., rr.shape[2]:]], 2), axis=2) < 0.999 * rmax
+        assert np.array_equal(big[..., :rr.shape[2]][kept], rr[kept])     # rows not rescaled keep their loadings
+
+
+def test_the_heldout_error_is_zero_at_the_structures_own_correlations_and_skips_undefined_entries():
+    from validation.fully_synthetic import construction as CN
+    con = CN.Construction("03140000")
+    c, sd = B.coefficients(con)
+    m = len(con.names)
+    M = B.model_analysis(c, sd, con.day_corr()[:, :m, :m])
+    assert B.heldout_error(con, c, sd, M) < 1e-20
+    R = M.copy()
+    R[10, 0, 1] = R[10, 1, 0] = np.nan
+    R[20, 0, 2] = R[20, 2, 0] = M[20, 0, 2] + 0.1
+    assert abs(B.heldout_error(con, c, sd, R) - 0.01) < 1e-12
+
+
+def test_the_one_se_rule_compares_paired_folds():
+    # years differ a lot (common to every number); 2 beats 1 by 2-4 in every year; 3 and 4 equal 2
+    base = np.array([226.8, 238.0, 184.6, 103.2, 210.1, 194.1, 103.7, 138.0, 130.6, 134.2])
+    gain = np.array([2.1, 2.9, 4.2, 2.3, 3.4, 4.4, 0.7, 3.7, 1.6, 1.8])
+    tiny = np.array([0.02, -0.01, 0.03, -0.02, 0.01, 0.0, -0.03, 0.02, 0.01, -0.01])   # 3 and 4: no real gain on 2
+    err = {1: base, 2: base - gain, 3: base - gain + tiny, 4: base - gain - tiny}
+    chosen, gaps = B.one_se_paired(err)
+    assert chosen == 2 and gaps[1][0] > gaps[1][1]
+    flat = {1: base, 2: base + np.r_[-0.5, 0.5] .repeat(5)}         # no consistent gain: the simpler number
+    assert B.one_se_paired(flat)[0] == 1

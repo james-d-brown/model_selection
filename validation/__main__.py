@@ -1,10 +1,12 @@
 """Entry point of the validation studies (Appendix G): python -m validation STUDY STEP [options].
 Studies: small_scale_study (validation.small_scale_study); c11_difficulty (validation.c11.difficulty);
-c11_comparators (validation.c11.comparators). The container runs this module."""
+c11_comparators (validation.c11.comparators); fully_synthetic (validation.fully_synthetic.study: run, answers,
+score, record). The container runs this module."""
 import sys
 
 STUDIES = {"small_scale_study": "validation.small_scale_study", "c11_difficulty": "validation.c11.difficulty",
-           "c11_comparators": "validation.c11.comparators"}
+           "c11_comparators": "validation.c11.comparators",
+           "fully_synthetic": "validation.fully_synthetic.study"}
 
 
 def main():

@@ -1,18 +1,16 @@
 """Known answers on demand and the C11 FS score of a final selection.
 
 Known answers come from the construction only (construction.Construction; answers.py, zero_answers.py). A run's
-final selection S is scored as the method decided it (docs/methods.md, G.6 C11, power, shown by curves):
-  - each member of S on the scale and floor of the tier whose forward round accepted it, given the other members.
-    The backward pass only removes, so a member's backward test, even one moved to a more general tier because the
-    linear adjustment test departed for the backward conditioning set, does not change its tier. Below its floor,
-    it is a false positive;
-  - each formulation outside S on the scale and floor of the tier whose last round declined it, given S. That is
-    the tier of its backward test for a formulation the backward pass removed, and otherwise the tier of the last
-    forward round that declined every remaining candidate: the committed tier's last round, or, where the
-    committed tier ended without declining (the sample-size requirement or too few clusters of events), the last
-    round of the latest tier escalated for power. At or above its floor, it is a false negative.
-S is a correct end point when there is neither. After an escalation for power, the selection combines tiers.
-After an escalation for validity, the abandoned tier's acceptances are discarded and decide nothing here.
+final selection S is scored against the method's claim (docs/methods.md, G.1 "What this method claims" and G.6 C11,
+power, shown by curves), whatever tiers the search passed through:
+  - each formulation outside S by its contribution to the conditional mean given S (the nonlinear-tier quantity,
+    CLAIM). At or above the floor, it is a false negative;
+  - each member of S by its contribution to the conditional mean given the other members. Below the floor, it is
+    a false positive, unless the free-form tier accepted it and its information given the other members (the
+    free-form quantity) reaches that tier's floor: once a search is in the free-form tier, that tier's claim
+    applies.
+S is a correct end point when there is neither. The tier that decided each formulation (scoring_tiers) is kept
+for that exception and for reporting only. Every contribution is calculated from the construction.
 Floors: R^2 0.02 in the linear and nonlinear tiers; -0.5 ln(0.98) = 0.0101 nats in the free-form tier.
 Sampled answers (the intermittent basin) are refined until their side of the floor is settled (|value - floor|
 >= 3 SE) or a cap is reached, which is reported.
@@ -33,6 +31,7 @@ FLOOR = {"linear": 0.02, "nonlinear": 0.02, "free_form": -0.5 * np.log(1 - 0.02)
 # uncensored limit (second-order in the rule's size, so refined by doubling it).
 TOL = {("uncensored", "linear"): 1e-7, ("censored", "linear"): 1e-7, ("censored", "nonlinear"): 1e-5,
        ("censored", "free_form"): 1e-5}
+CLAIM = "nonlinear"      # the method's claimed contribution: to the conditional mean (G.1), for every formulation
 TIER = {None: "linear", "linear": "linear", "nonlinear": "nonlinear", "cmi": "free_form", "free_form": "free_form"}
 CACHE = os.environ.get("FS_ANSWER_CACHE", "answer_cache.json")
 _con, _maps, _cmaps, _zb = {}, {}, {}, {}
@@ -160,6 +159,9 @@ def compute(g, mode, tier, c, Z, max_draws=29200):
 
 
 def answer(g, mode, tier, c, Z, cache=None):
+    if c == "NU":         # independent of everything (nulls.py): adds nothing given any set, exactly
+        return dict(value=0.0, se=0.0, tol=0.0)
+    Z = [z for z in Z if z != "NU"]                 # and conditioning on it changes no other answer
     own = cache is None
     cache = _load() if own else cache
     k = _key(g, mode, tier, c, Z)
@@ -248,16 +250,26 @@ def scoring_tiers(result: dict, formulations) -> dict:
 
 
 def tasks_for(g, mode, tiers: dict, selected) -> list[tuple]:
-    """The answers a final selection's score needs: (basin, mode, tier, formulation, given set)."""
+    """The answers a final selection's score needs: (basin, mode, tier, formulation, given set). Every formulation
+    on the claimed contribution; a member accepted in the free-form tier also on that tier's quantity."""
     sel = sorted(selected)
-    return [(g, mode, v["tier"], c, tuple(z for z in sel if z != c)) for c, v in tiers.items() if not c.startswith("_")]
+    t = []
+    for c, v in tiers.items():
+        if c.startswith("_"):
+            continue
+        given = tuple(z for z in sel if z != c)
+        t.append((g, mode, CLAIM, c, given))
+        if v["role"] == "member" and v["tier"] == "free_form":
+            t.append((g, mode, "free_form", c, given))
+    return t
 
 
 def score_final_set(g, mode, tiers: dict, selected, cache=None):
     """Score one run's final selection against the known answers (see the module docstring). tiers: from
     scoring_tiers."""
+    from validation.fully_synthetic.nulls import search_formulations
     con = _construction(g)
-    members = con.series[1:]
+    members = search_formulations(con)
     sel = sorted(selected)
     if set(c for c in tiers if not c.startswith("_")) != set(members):
         raise ValueError("the scoring tiers do not cover exactly the construction's formulations")
@@ -266,19 +278,25 @@ def score_final_set(g, mode, tiers: dict, selected, cache=None):
     out = dict(basin=g, mode=mode, selected=";".join(sel), false_negatives={}, false_positives={}, answers={},
                tiers={c: tiers[c]["tier"] for c in members}, flags=list(tiers.get("_flags", [])))
     unsettled = []
+    near = lambda a, floor: (a["se"] or a.get("tol")) and abs(a["value"] - floor) < 3 * max(a["se"], a.get("tol", 0.0))
     for c in members:
-        tier = tiers[c]["tier"]
-        floor = FLOOR[tier]
         if (tiers[c]["role"] == "member") != (c in sel):
             raise ValueError(f"{c}: its role does not match the selection")
         given = [z for z in sel if z != c]
-        a = answer(g, mode, tier, c, given, cache)
+        a = answer(g, mode, CLAIM, c, given, cache)
         out["answers"][c] = a
-        if (a["se"] or a.get("tol")) and abs(a["value"] - floor) < 3 * max(a["se"], a.get("tol", 0.0)):
+        if near(a, FLOOR[CLAIM]):
             unsettled.append(c)
-        if c in sel and a["value"] < floor:
-            out["false_positives"][c] = a["value"]
-        if c not in sel and a["value"] >= floor:
+        if c in sel and a["value"] < FLOOR[CLAIM]:
+            ff = None
+            if tiers[c]["tier"] == "free_form":               # the free-form tier's own claim, once a search is there
+                ff = answer(g, mode, "free_form", c, given, cache)
+                out.setdefault("answers_free_form", {})[c] = ff
+                if near(ff, FLOOR["free_form"]):
+                    unsettled.append(c)
+            if ff is None or ff["value"] < FLOOR["free_form"]:
+                out["false_positives"][c] = a["value"]
+        if c not in sel and a["value"] >= FLOOR[CLAIM]:
             out["false_negatives"][c] = a["value"]
         if own:
             _save(cache)
@@ -291,24 +309,24 @@ def score_final_set(g, mode, tiers: dict, selected, cache=None):
 
 def faithfulness_tasks(g, mode, tiers: dict, selected, first: dict | None = None) -> list[tuple]:
     """For one selection: the pairs of formulations outside it (N0 left out: it adds nothing given any set and
-    changes no answer), each on its own tier. With first (answers given the selection, {formulation: value}),
+    changes no answer), on the claimed contribution (CLAIM). With first (answers given the selection, {formulation: value}),
     the second-stage answers of the pairs both below their floors; without it, the first-stage answers."""
     sel = tuple(sorted(selected))
-    outs = [c for c, v in tiers.items() if not c.startswith("_") and v["role"] == "outsider" and c != "N0"]
+    outs = [c for c, v in tiers.items() if not c.startswith("_") and v["role"] == "outsider" and c not in ("N0", "NU")]
     if first is None:
-        return [(g, mode, tiers[c]["tier"], c, sel) for c in outs]
-    below = [c for c in outs if first[c] < FLOOR[tiers[c]["tier"]]]
+        return [(g, mode, CLAIM, c, sel) for c in outs]
+    below = [c for c in outs if first[c] < FLOOR[CLAIM]]
     import itertools
     t = []
     for c1, c2 in itertools.combinations(sorted(below), 2):
-        t.append((g, mode, tiers[c1]["tier"], c1, tuple(sorted(sel + (c2,)))))
-        t.append((g, mode, tiers[c2]["tier"], c2, tuple(sorted(sel + (c1,)))))
+        t.append((g, mode, CLAIM, c1, tuple(sorted(sel + (c2,)))))
+        t.append((g, mode, CLAIM, c2, tuple(sorted(sel + (c1,)))))
     return t
 
 
 def faithfulness_pairs(g, mode, tiers: dict, selected, cache) -> list[dict]:
-    """The pairs of formulations outside the selection, each below its floor given it, and whether either adds at
-    least its floor given the selection and the other (a violation). All answers must be in the cache."""
+    """The pairs of formulations outside the selection, each below the floor given it, and whether either adds at
+    least the floor given the selection and the other (a violation), on the claimed contribution. All answers must be in the cache."""
     sel = tuple(sorted(selected))
     get = lambda t: cache[_key(*t)]["value"]
     first = {t[3]: get(t) for t in faithfulness_tasks(g, mode, tiers, sel)}
