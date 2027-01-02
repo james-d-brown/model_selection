@@ -37,12 +37,7 @@ def test_small_scale_study_fs_step_runs_then_answers_then_scores(tmp_path, monke
     monkeypatch.setattr(ST, "main", lambda argv: calls.append(argv))
     SSS.main(["fs", "--root", str(tmp_path), "--basins", "03140000,11124500", "--first-seed", "3", "--seeds", "2",
               "--years", "5", "--modes", "censored", "--fs-starts", "linear", "cmi", "--workers", "3"])
-    names = [c[0] for c in calls]
-    assert names[0] == "run" and names[-2:] == ["answers", "score"]
-    rounds = [c for c in calls if c[0] == "round"]       # R2's fixed round: 2 basins x (linear + cmi), censored only
-    assert len(rounds) == 4 and all(c[c.index("--given") + 1].count(",") == 4 for c in rounds)
-    assert {(c[c.index("--tier") + 1], c[c.index("--version") + 1]) for c in rounds} == {("linear", "method"),
-                                                                                           ("cmi", "method")}
+    assert [c[0] for c in calls] == ["run", "answers", "score"]   # R2's fixed round is run separately
     out = str(tmp_path / "selection_output" / "small_scale_study" / "c11_fully_synthetic")
     run = calls[0]
     assert run[run.index("--out") + 1] == out and run[run.index("--workers") + 1] == "3"
@@ -51,7 +46,6 @@ def test_small_scale_study_fs_step_runs_then_answers_then_scores(tmp_path, monke
     assert run[run.index("--years") + 1] == "5"
     assert run[run.index("--starts") + 1:run.index("--threads")] == ["linear", "cmi"]
     assert all(c[c.index("--out") + 1] == out for c in calls)
-    assert all(c[c.index("--years") + 1] == "5" for c in rounds)
 
 
 def test_small_scale_study_fs_step_needs_a_record_length(tmp_path, monkeypatch):
