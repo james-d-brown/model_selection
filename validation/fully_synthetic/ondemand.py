@@ -182,6 +182,16 @@ def compute(g, mode, tier, c, Z, max_draws=29200):
     return dict(value=v, se=0.0, tol=tol)
 
 
+def canonical(task):
+    """A task as answer() asks it, so the answers step computes and caches under the same keys the scorer reads:
+    None for NU (zero given any set, never computed), and NU left out of the given set (conditioning on it changes no
+    answer). NU is in no construction's series, so it must never reach compute()."""
+    g, mode, tier, c, Z = task
+    if c == "NU":
+        return None
+    return (g, mode, tier, c, tuple(z for z in Z if z != "NU"))
+
+
 def answer(g, mode, tier, c, Z, cache=None):
     if c == "NU":         # independent of everything (nulls.py): adds nothing given any set, exactly
         return dict(value=0.0, se=0.0, tol=0.0)
@@ -285,7 +295,7 @@ def tasks_for(g, mode, tiers: dict, selected) -> list[tuple]:
         t.append((g, mode, CLAIM, c, given))
         if v["role"] == "member" and v["tier"] == "free_form":
             t.append((g, mode, "free_form", c, given))
-    return t
+    return [k for k in map(canonical, t) if k is not None]
 
 
 def score_final_set(g, mode, tiers: dict, selected, cache=None):
@@ -338,13 +348,13 @@ def faithfulness_tasks(g, mode, tiers: dict, selected, first: dict | None = None
     sel = tuple(sorted(selected))
     outs = [c for c, v in tiers.items() if not c.startswith("_") and v["role"] == "outsider" and c not in ("N0", "NU")]
     if first is None:
-        return [(g, mode, CLAIM, c, sel) for c in outs]
+        return [canonical((g, mode, CLAIM, c, sel)) for c in outs]
     below = [c for c in outs if first[c] < FLOOR[CLAIM]]
     import itertools
     t = []
     for c1, c2 in itertools.combinations(sorted(below), 2):
-        t.append((g, mode, CLAIM, c1, tuple(sorted(sel + (c2,)))))
-        t.append((g, mode, CLAIM, c2, tuple(sorted(sel + (c1,)))))
+        t.append(canonical((g, mode, CLAIM, c1, tuple(sorted(sel + (c2,))))))
+        t.append(canonical((g, mode, CLAIM, c2, tuple(sorted(sel + (c1,))))))
     return t
 
 

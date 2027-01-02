@@ -66,7 +66,7 @@ def test_the_score_asks_for_the_claimed_contribution_whatever_the_tiers():
     tasks = O.tasks_for(G, MODE, _tiers(sel, {"SAC_SMA": "free_form", "HBV_ub": "linear"}), sel)
     assert {t[2] for t in tasks if t[3] != "SAC_SMA"} == {O.CLAIM}
     assert sorted(t[2] for t in tasks if t[3] == "SAC_SMA") == sorted([O.CLAIM, "free_form"])
-    assert len(tasks) == len(MEMBERS) + 1
+    assert len(tasks) == len(MEMBERS)          # every formulation but NU, which is never computed; SAC_SMA twice
 
 
 def test_the_faithfulness_check_uses_the_claimed_contribution():
@@ -80,3 +80,20 @@ def test_nu_adds_nothing_given_any_set_and_conditioning_on_it_changes_no_answer(
     key = O._key(G, MODE, O.CLAIM, "SAC_SMA", ("mHm_basin",))
     cache = {key: dict(value=0.123, se=0.0, tol=1e-7)}
     assert O.answer(G, MODE, O.CLAIM, "SAC_SMA", ["NU", "mHm_basin"], cache=cache)["value"] == 0.123
+
+
+@pytest.mark.parametrize("sel", [["mHm_basin"], ["mHm_basin", "NU"]])
+def test_the_answers_step_computes_exactly_the_answers_the_score_reads_and_never_nu(sel, monkeypatch):
+    # NU is in no construction's series: it must reach compute() neither as the candidate nor in the given set
+    # (a selection can hold it, as a false positive), and the keys computed must be those the scorer looks up
+    tiers = _tiers(sel, {"SAC_SMA": "free_form"})
+    tasks = O.tasks_for(G, MODE, tiers, sel) + O.faithfulness_tasks(G, MODE, tiers, sel)
+    assert tasks and all(t[3] != "NU" and "NU" not in t[4] for t in tasks)
+    cache = {O._key(*t): dict(value=0.0, se=0.0, tol=1e-7) for t in tasks}
+    first = {t[3]: 0.0 for t in O.faithfulness_tasks(G, MODE, tiers, sel)}
+    second = O.faithfulness_tasks(G, MODE, tiers, sel, first)
+    assert second and all(t[3] != "NU" and "NU" not in t[4] for t in second)
+    cache.update({O._key(*t): dict(value=0.0, se=0.0, tol=1e-7) for t in second})
+    monkeypatch.setattr(O, "compute", lambda *a, **k: (_ for _ in ()).throw(AssertionError(f"computed {a}")))
+    O.score_final_set(G, MODE, tiers, sel, cache)
+    O.faithfulness_pairs(G, MODE, tiers, sel, cache)
