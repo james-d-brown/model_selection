@@ -67,6 +67,7 @@ def test_a_targeted_round_tests_the_remaining_candidates_after_the_fixed_set():
     assert row["winner"] and row["winner"] != "mHm_basin"
     assert row["candidates"].split(";") and "mHm_basin" not in row["candidates"].split(";")
     assert row["accepted"] in (True, False) and 0.0 <= row["p_value"] <= 1.0
+    assert row["construction"] == FPR.construction_id("01139000") and row["generator"] == FPR.generator_code_id()
 
 
 def test_only_formulations_exactly_null_given_the_set_are_scored_as_nulls():
@@ -147,3 +148,38 @@ def test_the_free_form_version_has_nu_and_rf_as_its_other_nulls():
     v = FF.violations(con, dates, np.column_stack([Q[:, 0], Q[:, names.index("HBV_ub")], rf]), levels, ["HBV_ub"],
                       ["RF"], 1, names=["QObs", "HBV_ub", "RF"], parents=["HBV_ub"])
     assert v["RF"] == 0.0
+
+
+def _round_rows(given, rows, version="method", fingerprints=True):
+    base = dict(basin="01139000", years=20, mode="uncensored", tier="linear", given=given, p_value=0.5, effect=0.0,
+                n_samples=10, inaccuracy="", violation="", candidates="", error="", minutes=1, peak_gb=1)
+    out = []
+    for seed, (winner, accepted) in enumerate(rows, start=1):
+        r = dict(base, seed=seed, winner=winner, accepted=accepted, version=version,
+                 construction=FPR.construction_id("01139000") if fingerprints else "",
+                 generator=FPR.generator_code_id() if fingerprints else "")
+        out.append(r)
+    return pd.DataFrame(out)
+
+
+def test_score_summarizes_every_round_file_without_runs_or_answers(tmp_path):
+    from validation.fully_synthetic.construction import Construction
+    members = ";".join(Construction("01139000").names[1:])
+    (tmp_path / "rounds").mkdir()
+    cur = _round_rows(members, [("R2", True), ("NU", False), ("R1", True), ("R2", False)])
+    stale = _round_rows(members, [("NU", True)]).assign(seed=9, generator="earlier")
+    unverified = _round_rows(members, [("NU", False)], fingerprints=False).assign(seed=10)
+    pd.concat([cur, stale, unverified]).to_csv(tmp_path / "rounds" / "a.csv", index=False)
+    # a file from before the current harness (no version column) is left out
+    _round_rows("mHm_basin", [("NU", True)]).drop(columns=["version", "construction", "generator"]) \
+        .to_csv(tmp_path / "rounds" / "old.csv", index=False)
+    # one set that is not the members: there only NU is null, and R2 is a candidate
+    _round_rows("VIC_basin", [("R2", True), ("NU", False)]).to_csv(tmp_path / "rounds" / "b.csv", index=False)
+    ST.main(["score", "--out", str(tmp_path)])
+    s = pd.read_csv(tmp_path / "round_summary.csv", dtype={"basin": str}, keep_default_na=False).set_index("given")
+    assert set(s.index) == {members, "VIC_basin"}
+    m = s.loc[members]
+    assert (m.rounds, m.null_accepted, m.nulls, m.unverified) == (5, 2, "NU;R1;R2", 1)
+    assert m.rate == pytest.approx(0.4) and m.rate < m.upper_97_5 < 1
+    v = s.loc["VIC_basin"]
+    assert (v.rounds, v.null_accepted, v.nulls, v.candidates_accepted) == (2, 0, "NU", "R2:1")

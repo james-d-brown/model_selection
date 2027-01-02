@@ -83,9 +83,33 @@ def _load():
 
 
 def _save(cache):
-    tmp = CACHE + ".tmp"
-    json.dump(cache, open(tmp, "w"), indent=0)
-    os.replace(tmp, CACHE)
+    """Write the cache, joined with the file as it now stands, so processes answering into the same folder at once
+    neither lose each other's answers nor garble the file: each writes its own temporary file and replaces the cache
+    in one step, under a lock where the file system provides one. Entries are keyed by fingerprints and deterministic,
+    so joining never conflicts. `cache` is updated in place with the entries found in the file."""
+    import uuid
+    lock = None
+    try:
+        import fcntl
+        lock = open(CACHE + ".lock", "w")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    except (ImportError, OSError):
+        lock = None
+    try:
+        if os.path.exists(CACHE):
+            try:
+                with open(CACHE) as f:
+                    for k, v in json.load(f).items():
+                        cache.setdefault(k, v)
+            except ValueError:
+                pass                       # an unreadable file is replaced by this process's full cache
+        tmp = f"{CACHE}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+        with open(tmp, "w") as f:
+            json.dump(cache, f, indent=0)
+        os.replace(tmp, CACHE)
+    finally:
+        if lock is not None:
+            lock.close()
 
 
 def compute(g, mode, tier, c, Z, max_draws=29200):

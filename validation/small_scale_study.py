@@ -18,8 +18,9 @@ Layout. ROOT holds camels_data (read only) and selection_output, where this stud
                                   run's log (each round, its tier and outcome, and any error)
       c11_semi_synthetic/summary.txt  the final sets, by structure and mode
       c11_semi_synthetic/scores.csv, scores.txt  C11's measures round by round (validation.c11.scoring)
-      c11_fully_synthetic/runs.csv, results/, answer_cache.json, realizations.csv, summary.csv,
-                                  commission_*.csv, faithfulness_*.csv  C11's fully synthetic test
+      c11_fully_synthetic/runs.csv, results/, rounds/, answer_cache.json, realizations.csv, summary.csv,
+                                  commission_*.csv, faithfulness_*.csv, rf_summary.csv, round_summary.csv
+                                  C11's fully synthetic test
                                   (validation.fully_synthetic.study): the realizations, their known answers
                                   and the scores
       setup/persistence_check.csv  the three constructions of the persistent errors against each component

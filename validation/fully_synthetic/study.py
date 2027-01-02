@@ -26,13 +26,16 @@ score    DIR/realizations.csv (one row per realization: correct end point, false
          basin, mode, start tier, years), DIR/faithfulness_pairs.csv and DIR/faithfulness_summary.csv;
          the round-level commission scoring (commission.py) from the kept results: commission_realizations.csv and
          commission_summary.csv (first sufficient round, reported; backward pass, R1 round, any round); RF's round
-         after each search, rf_summary.csv.
+         after each search, rf_summary.csv; the fixed rounds of DIR/rounds/, round_summary.csv (written first, and
+         without runs or answers). Runs on any folder of these files, at any time, from the files alone once the
+         answers are computed.
 round    one acceptance round per realization with the selection fixed (R2's fixed round: --given the five members;
          or any set, for a targeted test, R2 then not a candidate): the tier's forward
          selection continued from the fixed set (the carried steps of validation/c11/difficulty.extra_round), one
          round, the remaining formulations as candidates, the run's settings (run_one). Each realization's winner,
-         whether it was accepted, its p-value and effect, and the samples; DIR/rounds/<name>.csv, a summary printed
-         (acceptances, exact 97.5% upper bound on the rate, against alpha).
+         whether it was accepted, its p-value and effect, the samples, and the fingerprints of the construction and
+         generator; DIR/rounds/<name>.csv, and its summary printed (the nulls exactly null given the set: acceptances,
+         exact 97.5% upper bound on the rate, against alpha; the candidates accepted), as score's round_summary.csv.
   python -m validation.fully_synthetic.study round --out DIR --basin G --tier cmi --given A,B,C [--mode uncensored]
          [--years 20] [--first-seed 1] [--seeds 50] [--workers 2]
 record   the same pipeline, with the same settings, on the basins' real benchmark records (the observations and the
@@ -335,8 +338,10 @@ def cmd_answers(a):
 
 # ------------------------------------------------------------------------------------------------ score
 def cmd_score(a):
-    if os.path.exists(os.path.join(a.out, "runs.csv")):
-        refuse_stale(pd.read_csv(os.path.join(a.out, "runs.csv"), dtype={"basin": str}).basin)
+    round_summary(a.out)                   # the fixed rounds need no answers: always scored first
+    if not os.path.exists(os.path.join(a.out, "runs.csv")):
+        return
+    refuse_stale(pd.read_csv(os.path.join(a.out, "runs.csv"), dtype={"basin": str}).basin)
     from validation.fully_synthetic import ondemand as O
     O.CACHE = os.path.join(a.out, "answer_cache.json")
     cache = O._load()
@@ -431,7 +436,7 @@ def cmd_score(a):
 
 
 # ------------------------------------------------------------------------------------------------ round
-ROUND_COLUMNS = ["basin", "seed", "years", "mode", "tier", "version", "given", "winner", "accepted", "p_value",
+ROUND_COLUMNS = ["basin", "seed", "years", "mode", "tier", "version", "given", "construction", "generator", "winner", "accepted", "p_value",
                  "effect", "n_samples", "inaccuracy", "violation", "candidates", "error", "minutes", "peak_gb"]
 
 
@@ -499,9 +504,11 @@ def round_one(task):
     import warnings
     warnings.simplefilter("ignore")
     g, seed, years, mode, tier_name, given, threads, version = task
+    from validation.fully_synthetic import fingerprint as FPR
     row = dict(basin=g, seed=seed, years=years, mode=mode, tier=tier_name, given=";".join(given))
     t0 = time.time()
     try:
+        row.update(construction=FPR.construction_id(g), generator=FPR.generator_code_id())
         from model_selection.io.basin import BasinData
         from model_selection.parallel import set_workers
         set_workers(threads)
@@ -548,7 +555,6 @@ def round_one(task):
 
 
 def cmd_round(a):
-    from scipy import stats
     given = [f for f in a.given.split(",") if f]
     name = (f"{a.basin}_{a.mode}_{a.tier}{'' if a.version == 'method' else '_' + a.version}_y{a.years}"
             f"_given_{'+'.join(given)}")
@@ -556,8 +562,7 @@ def cmd_round(a):
     path = os.path.join(a.out, "rounds", name + ".csv")
     done = set()
     if os.path.exists(path):
-        r = pd.read_csv(path, dtype={"basin": str}, keep_default_na=False)
-        done = {int(x) for x, e in zip(r.seed, r.error) if not e}
+        done = {int(x) for x in current_rounds(pd.read_csv(path, dtype={"basin": str}, keep_default_na=False))[0].seed}
     tasks = [(a.basin, sd, a.years, a.mode, a.tier, given, a.threads, a.version)
              for sd in range(a.first_seed, a.first_seed + a.seeds) if sd not in done]
     print(f"{len(tasks)} targeted rounds to do: {name} ({a.workers} workers)", flush=True)
@@ -570,19 +575,72 @@ def cmd_round(a):
               task_row=lambda t: dict(basin=t[0], seed=t[1], years=t[2], mode=t[3], tier=t[4], version=t[7],
                                       given=";".join(t[5])),
               log_path=lambda t: os.path.join(a.out, "rounds", f"{name}_s{t[1]}.log"))
-    r = pd.read_csv(path, dtype={"basin": str}, keep_default_na=False)
-    r = r[r.error == ""]
-    # A formulation is scored as a null only where it is exactly null given the fixed set (nulls.exact_nulls): NU
-    # always, R1 once its member is in the set, R2 once every member is. Any other formulation is a candidate here,
-    # whose acceptance is judged against the method's claim (its contribution and the floor), not against alpha.
-    nulls = NL.exact_nulls(Construction(a.basin), given)
-    n = len(r); acc = r[r.accepted.astype(str) == "True"]
-    false = acc[acc.winner.isin(nulls)]
-    upper = stats.beta.ppf(0.975, len(false) + 1, n - len(false)) if n else float("nan")
-    print(f"{name}: exactly null given the set: {', '.join(nulls) or 'none'}. {len(false)} of {n} rounds accepted "
-          f"one of them (exact 97.5% upper bound on the rate {upper:.3f}; alpha 0.05). Candidates accepted "
-          f"(not nulls here; judged against the claim): {dict(acc[~acc.winner.isin(nulls)].winner.value_counts())}",
-          flush=True)
+    round_summary(a.out, files=[path])
+
+
+def current_rounds(r):
+    """(rows, left_out, unverified) of a round file: the successful rounds of the current harness. Left out: rows
+    from before it (no version) and rows whose fingerprints name an earlier construction or generator. Unverified:
+    rows of the current harness written before the fingerprints were recorded (kept, and counted)."""
+    from validation.fully_synthetic import fingerprint as FPR
+    r = r.copy()
+    if r.empty:
+        return r, 0, 0
+    r["basin"] = r.basin.astype(str).str.zfill(8)
+    for col in ("version", "construction", "generator", "error"):
+        if col not in r:
+            r[col] = ""
+    r = r[r.error.astype(str) == ""]
+    has = (r.construction.astype(str) != "") & (r.generator.astype(str) != "")
+    ok = (r.construction.astype(str) == r.basin.map(FPR.construction_id)) & \
+         (r.generator.astype(str) == FPR.generator_code_id())
+    keep = (r.version.astype(str) != "") & (ok | ~has)
+    return r[keep], int((~keep).sum()), int((keep & ~has).sum())
+
+
+def round_summary(out, files=None):
+    """The fixed rounds' commission (rounds/*.csv, or `files`), written to round_summary.csv when all are read: a
+    formulation is scored as a null only where it is exactly null given the fixed set (nulls.exact_nulls): NU always,
+    R1 once its member is in the set, R2 once every member is. Any other formulation is a candidate there, whose
+    acceptance is judged against the method's claim (its contribution and the floor), not against alpha."""
+    import glob
+    from scipy import stats
+    every = files is None
+    files = sorted(glob.glob(os.path.join(out, "rounds", "*.csv"))) if every else files
+    parts, left, unverified = [], 0, 0
+    for f in files:
+        r, n_left, n_unv = current_rounds(pd.read_csv(f, dtype={"basin": str}, keep_default_na=False))
+        if n_left:
+            print(f"{f}: {n_left} rounds from before the current harness or from an earlier construction or "
+                  f"generator are not used", flush=True)
+        left, unverified = left + n_left, unverified + n_unv
+        parts.append(r)
+    r = pd.concat(parts) if parts else pd.DataFrame()
+    rows = []
+    if len(r):
+        r["years"] = r.years.astype(int)
+        for key, g in r.drop_duplicates(["basin", "mode", "tier", "version", "years", "given", "seed"], keep="last") \
+                       .groupby(["basin", "mode", "tier", "version", "years", "given"]):
+            nulls = NL.exact_nulls(Construction(key[0]), [x for x in key[5].split(";") if x])
+            acc = g[g.accepted.astype(str) == "True"]
+            k, n = int(acc.winner.isin(nulls).sum()), len(g)
+            rows.append(dict(zip(["basin", "mode", "tier", "version", "years", "given"], key), rounds=n,
+                             nulls=";".join(nulls), null_accepted=k, rate=k / n,
+                             upper_97_5=float(stats.beta.ppf(0.975, k + 1, n - k)),
+                             candidates_accepted=";".join(f"{w}:{c}" for w, c in
+                                                          acc[~acc.winner.isin(nulls)].winner.value_counts().items()),
+                             unverified=int(((g.construction.astype(str) == "") |
+                                             (g.generator.astype(str) == "")).sum())))
+    s = pd.DataFrame(rows)
+    if every:
+        s.to_csv(os.path.join(out, "round_summary.csv"), index=False)
+    if len(s):
+        print("Fixed rounds (the nulls exactly null given the set, against alpha 0.05; exact 97.5% upper bound; "
+              "candidates judged against the claim):")
+        print(s.round(3).to_string(index=False))
+        if unverified:
+            print(f"{unverified} rounds were written before fingerprints were recorded (the current harness; kept)")
+    return s
 
 
 # ------------------------------------------------------------------------------------------------ record

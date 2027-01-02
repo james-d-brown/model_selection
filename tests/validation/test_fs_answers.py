@@ -72,3 +72,25 @@ def test_r1_adds_nothing_given_its_member_with_zero_flow():
     ci, mi = zb.names.index("R1"), zb.names.index(c.nulls["r1_member"])
     r = zb.test(ci - 1, [mi - 1], n=200, seed=1000)
     assert abs(r["linear"]) < 1e-9 and abs(r["nonlinear"]) < 1e-9
+
+
+def _save_many(args):
+    path, who, n = args
+    from validation.fully_synthetic import ondemand as OD
+    OD.CACHE = path
+    cache = {}                                  # each process knows only its own answers, as in cmd_answers
+    for i in range(n):
+        cache[f"{who}-{i}"] = {"value": float(i)}
+        OD._save(cache)
+    return who
+
+
+def test_processes_answering_into_one_cache_at_once_keep_every_answer(tmp_path):
+    import json
+    from multiprocessing import get_context
+    path = str(tmp_path / "answer_cache.json")
+    with get_context("spawn").Pool(4) as pool:
+        pool.map(_save_many, [(path, w, 40) for w in "abcd"])
+    cache = json.load(open(path))
+    assert set(cache) == {f"{w}-{i}" for w in "abcd" for i in range(40)}
+    assert not [f for f in tmp_path.iterdir() if f.name.endswith(".tmp")]
